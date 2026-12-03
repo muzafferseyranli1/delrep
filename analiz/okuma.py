@@ -20,14 +20,18 @@ TUR_ADLARI = {
     "ty_online": "Trendyol komisyon fatura detayı",
     "ty_kapida": "Trendyol kapıda ödeme detayı",
     "ty_fatura": "Trendyol fatura listesi",
+    "ty_ekstre": "Trendyol cari hesap ekstresi",
+    "ty_stopaj": "Trendyol stopaj bildirimi",
     "ty_reklam": "Trendyol reklam raporu",
     "ty_degerlendirme": "Trendyol değerlendirmeleri",
+    "ty_gecmis": "Trendyol geçmiş siparişler",
     "ys_siparis": "Yemeksepeti sipariş listesi",
     "ys_fatura": "Yemeksepeti fatura özeti",
+    "ys_odeme": "Yemeksepeti ödeme listesi",
+    "ys_reklam": "Yemeksepeti CPC reklam raporu",
     "ys_performans": "Yemeksepeti günlük performans",
     "ys_urun": "Yemeksepeti ürün satışları",
     "ys_degerlendirme": "Yemeksepeti değerlendirmeleri",
-    "ty_gecmis": "Trendyol geçmiş siparişler (kullanılmıyor)",
 }
 
 
@@ -113,6 +117,10 @@ def _tur_bul(sutunlar: set, sayfa: str = "") -> str | None:
         return "ty_kapida" if "Satıcı İndirim" in s else "ty_online"
     if {"Fatura No", "Fatura Tipi", "Tutar"} <= s:
         return "ty_fatura"
+    if {"Fiş Türü", "Kalem NO", "Borç", "Alacak"} <= s:
+        return "ty_ekstre"
+    if {"Stopaj Beyan Dönemi", "E-ticaret Stopaj Matrahı (KDV Hariç Ürün Bedeli)"} <= s:
+        return "ty_stopaj"
     if {"Reklam Harcaması", "Gün"} <= s:
         return "ty_reklam"
     if {"Lezzet Puanı", "Ortalama Puan"} <= s:
@@ -121,7 +129,11 @@ def _tur_bul(sutunlar: set, sayfa: str = "") -> str | None:
         return "ys_siparis"
     if {"Başlangıç Tarihi", "Bitiş Tarihi", "Toplam Kazanç"} <= s:
         return "ys_fatura"
-    if {"Görüntülenme Sayısı", "Restoran No"} <= s:
+    if {"Ödeme No", "Ödeme Tarihi", "Ekli Faturaların ID'leri"} <= s:
+        return "ys_odeme"
+    if {"Kampanya ID", "Menü görüntülenmesi (tıklama)", "Maliyet"} <= s:
+        return "ys_reklam"
+    if {"Görüntülenme Sayısı", "Restoran No"} <= s or ({"Tarih", "Restoran No", "Şube Adı"} <= s and "Kampanya ID" not in s):
         return "ys_performans"
     if {"Menü öğesi adı", "Satıcı Kimliği"} <= s:
         return "ys_urun"
@@ -170,9 +182,6 @@ def oku(klasor: str) -> Girdi:
             k.durum = "tanınmadı (sütunlar bilinen bir rapora uymuyor)"
             continue
         k.tur, k.satir = TUR_ADLARI[tur], len(df)
-        if tur == "ty_gecmis":
-            k.durum = "kullanılmıyor"
-            continue
         k.durum = "okundu"
         df = df.copy()
         df["_dosya"], df["_zaman"], df["_sha"] = d.ad, d.zaman, d.sha
@@ -213,16 +222,22 @@ def sayilar(seri: pd.Series) -> pd.Series:
 
 def tarih_tr(seri: pd.Series) -> pd.Series:
     """'31.10.2026 18:03' biçimi (Trendyol); Excel tarih nesnesi de olabilir."""
-    s = pd.to_datetime(seri.astype(str).str.strip(), format="%d.%m.%Y %H:%M", errors="coerce")
+    if pd.api.types.is_datetime64_any_dtype(seri):
+        return pd.to_datetime(seri, errors="coerce").astype("datetime64[ns]")
+    s = pd.to_datetime(seri.astype(str).str.strip(), format="%d.%m.%Y %H:%M", errors="coerce").astype("datetime64[ns]")
     eksik = s.isna() & seri.notna()
     if eksik.any():
-        s[eksik] = pd.to_datetime(seri[eksik], errors="coerce", dayfirst=True)
+        ek = pd.to_datetime(seri[eksik], errors="coerce", dayfirst=True).astype("datetime64[ns]")
+        s = s.fillna(ek)
     return s
 
 
 def tarih_iso(seri: pd.Series) -> pd.Series:
-    s = pd.to_datetime(seri.astype(str).str.strip(), format="ISO8601", errors="coerce")
+    if pd.api.types.is_datetime64_any_dtype(seri):
+        return pd.to_datetime(seri, errors="coerce").astype("datetime64[ns]")
+    s = pd.to_datetime(seri.astype(str).str.strip(), format="ISO8601", errors="coerce").astype("datetime64[ns]")
     eksik = s.isna() & (seri.astype(str).str.strip() != "")
     if eksik.any():
-        s[eksik] = pd.to_datetime(seri[eksik], errors="coerce", dayfirst=True)
+        ek = pd.to_datetime(seri[eksik], errors="coerce", dayfirst=True).astype("datetime64[ns]")
+        s = s.fillna(ek)
     return s

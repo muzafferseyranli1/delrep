@@ -394,7 +394,107 @@ def brut_dagilimi(a, m) -> str:
             + tablo(["Kalem", "Tutar", "Brütün payı"], satir, sag=[1, 2], sinif="dar") + "</figure>")
 
 
+def odeme_bolumu(a, m) -> str:
+    od = hesap.odeme_ozeti(a, m)
+    if not od:
+        kod = a.magaza_no.get(m, {}).get(YS, "")
+        ek = f" (Yemeksepeti şube kodu: {kod})" if kod else ""
+        return f"<p class='not'>{e(m)}{e(ek)} için henüz fatura, sipariş veya ödeme verisi yok. Raporlar yüklendikçe otomatik gösterilecektir.</p>"
+
+    def kutu(baslik, deger, alt_not=""):
+        return (f'<div class="kutu"><span class="etiket">{e(baslik)}</span>'
+                f'<span class="deger kucuk">{e(deger)}</span>'
+                f'{f"<span class=degisim>{e(alt_not)}</span>" if alt_not else ""}</div>')
+
+    h = ["<h3>Ödemeler, stopaj ve beklenen hakediş</h3>"]
+    if TY in od:
+        t = od[TY]
+        h.append("<h4>Trendyol Go cari hesap ve ödeme durumu</h4>")
+        if t.get("ekstre_var"):
+            kutular = [
+                kutu("Net hakediş (ekstre)", tl(t["net_hakedis"], 2), f"{gun(t['ilk'])} – {gun(t['son'])}"),
+                kutu("Bankaya ödenen", tl(t["odeme"], 2), f"{t['odeme_adet']} havale"),
+                kutu("Beklenen / içerideki bakiye", tl(t["beklenen"], 2), "ekstre sonu itibarıyla"),
+                kutu("%1 E-ticaret stopajı", tl(t["stopaj"], 2),
+                     f"beyan: {tl(t['stopaj_beyan'], 2)}" if t["stopaj_beyan"] else "cari ekstreden"),
+            ]
+            if t["faturasiz_siparis"]:
+                kutular.append(kutu("Faturasız güncel satış", tl(t["faturasiz_tutar"], 2), f"{t['faturasiz_siparis']} sipariş"))
+            if not _bos(t["reklam_bakiye"]):
+                kutular.append(kutu("Reklam cüzdanı farkı", tl(t["reklam_bakiye"], 2), "alınan − harcanan"))
+            h.append(f'<div class="kutular">{"".join(kutular)}</div>')
+            satir = [
+                ["Brüt satış (Satış)", tl(t["satis"], 2)],
+                ["İndirim ve kupon", tl(-t["indirim"], 2)],
+                ["Komisyon ve kapıda ödeme faturaları", tl(-t["komisyon"], 2)],
+                ["Reklam Bedeli (satın alınan bütçe)", tl(-t["reklam_bedeli"], 2)],
+                ["E-ticaret Stopajı (%1)", tl(-t["stopaj"], 2)],
+            ]
+            if t["gelen_havale"] or t["diger_net"]:
+                satir.append(["Gelen havale / diğer", tl(t["gelen_havale"] + t["diger_net"], 2)])
+            satir.append([Ham("<b>Toplam net hakediş</b>"), Ham(f"<b>{e(tl(t['net_hakedis'], 2))}</b>")])
+            satir.append(["Bankaya yapılan ödemeler", tl(-t["odeme"], 2)])
+            satir.append([Ham("<b>Beklenen / içerideki bakiye</b>"), Ham(f"<b>{e(tl(t['beklenen'], 2))}</b>")])
+            h.append(tablo(["Cari kalem", "Tutar"], satir, sag=[1], sinif="dar"))
+            detay_parca = []
+            odemeler = t["odemeler"]
+            if len(odemeler):
+                osatir = [[zaman(r.zaman), zaman(r.vade), r.odeme_no or "—", tl(r.borc, 2)] for r in odemeler.itertuples()]
+                detay_parca.append(tablo(["İşlem zamanı", "Vade", "Ödeme no", "Tutar"], osatir, sag=[3]))
+            st_df = t["stopaj_df"]
+            if len(st_df):
+                st_oz = st_df.groupby("beyan", as_index=False).agg(
+                    kayit=("kayit", "size"), kdv_dahil=("kdv_dahil", "sum"), matrah=("matrah", "sum"), stopaj=("stopaj", "sum")
+                )
+                ssatir = [[r.beyan, sayi(r.kayit), tl(r.kdv_dahil, 2), tl(r.matrah, 2), tl(r.stopaj, 2)] for r in st_oz.itertuples()]
+                detay_parca.append("<h4>Stopaj bildirimi (KDV hariç matrahın %1'i)</h4>" + tablo(
+                    ["Beyan dönemi", "Satır", "Ürün tutarı (KDV dahil)", "Matrah (KDV hariç)", "Bildirilen stopaj"],
+                    ssatir, sag=[1, 2, 3, 4],
+                ))
+            if detay_parca:
+                h.append(f"<details><summary>Trendyol banka ödemelerini ({len(odemeler)}) ve stopaj dökümünü göster</summary>"
+                         f"{''.join(detay_parca)}</details>")
+        else:
+            h.append(f"<p class='not'>Trendyol Cari Hesap Ekstresi yüklenmediği için bankaya yapılan ödemeler ve stopaj kesintisi "
+                     f"bu mağazada takip edilemiyor (sipariş detaylarına göre reklam sonrası tahmini hakediş: <b>{e(tl(t['net_hakedis'], 2))}</b>).</p>")
+
+    if YS in od:
+        y = od[YS]
+        h.append("<h4>Yemeksepeti fatura ve ödeme durumu</h4>")
+        kutular = [
+            kutu("Faturalanan net ödeme", tl(y["odenecek_toplam"], 2), f"{y['fatura_adet']} fatura (nakit sonrası)"),
+            kutu("Bankaya yatan", tl(y["banka_odenen"], 2) if y["odeme_var"] else "—",
+                 f"{y['odenen_adet']} / {y['fatura_adet']} fatura" if y["odeme_var"] else "ödeme raporu yok"),
+            kutu("Ödeme bekleyen fatura", tl(y["odenmemis_tutar"], 2) if y["odeme_var"] else "—",
+                 f"{y['odenmemis_adet']} adet" if y["odeme_var"] else "ödeme raporu yok"),
+            kutu("Faturalanmamış alacak", tl(y["faturasiz_alacak"], 2), f"{y['faturasiz_adet']} güncel sipariş"),
+            kutu("Toplam beklenen ödeme", tl(y["beklenen_toplam"] if y["odeme_var"] else y["faturasiz_alacak"], 2),
+                 f"{y['son_fatura_bit'].strftime('%d.%m')} sonrası dahil" if y["son_fatura_bit"] else "faturasız tüm siparişler"),
+        ]
+        h.append(f'<div class="kutular">{"".join(kutular)}</div>')
+        if y["odeme_var"] and len(y["odenmemis_df"]):
+            usatir = [[etiket(r.bas, r.bit), r.fatura_no, tl(r.toplam_kazanc, 2), tl(abs(r.nakit), 2),
+                       tl(r.toplam_odeme, 2), rozet("Ödeme bekliyor")] for r in y["odenmemis_df"].itertuples()]
+            h.append("<p class='not'>Faturası kesilmiş ancak henüz Yemeksepeti ödeme listesine girmemiş dönemler:</p>"
+                     + tablo(["Dönem", "Fatura no", "Toplam kazanç", "Elden nakit", "Ödenecek tutar", "Durum"], usatir, sag=[2, 3, 4]))
+        if y["fatura_adet"] == 0 and y["faturasiz_adet"] > 0:
+            h.append(f"<p class='not'>Bu şubede Yemeksepeti henüz fatura özeti ve ödeme kaydı üretmemiş. Faturalanabilir "
+                     f"{y['faturasiz_adet']} siparişin brütü {e(tl(y['faturasiz_brut'], 2))}, elden tahsil edilen nakit "
+                     f"{e(tl(y['faturasiz_nakit'], 2))}; kalan tahmini net alacak {e(tl(y['faturasiz_alacak'], 2))} "
+                     f"(aşağıdaki formülle tutmayan siparişlerdeki eksik tutarlar ayrıca incelenmelidir).</p>")
+        if y["odeme_var"] and not a.ys_odeme.empty:
+            fat_set = set(a.ys_fatura[a.ys_fatura["magaza"] == m]["fatura_no"]) if not a.ys_fatura.empty else set()
+            oy = a.ys_odeme[a.ys_odeme["faturalar"].map(lambda s: any(i.strip() in fat_set for i in str(s).split(",")))].sort_values("gun", ascending=False)
+            if len(oy):
+                osatir = [[gun(r.gun), r.odeme_no, sayi(r.siparis), r.faturalar, tl(r.tutar, 2)] for r in oy.head(30).itertuples()]
+                h.append(f"<details><summary>Yemeksepeti ödeme geçmişini göster (son {min(30, len(oy))} / {len(oy)} ödeme)</summary>"
+                         + tablo(["Ödeme tarihi", "Ödeme no", "Sipariş", "Bağlı faturalar", "Bankaya ödenen"], osatir, sag=[2, 4])
+                         + "</details>")
+    return "".join(h)
+
+
 def bolum_fatura(a, m) -> str:
+    od_html = odeme_bolumu(a, m)
     h = ['<h3>Trendyol Go</h3>']
     plat = hesap.platformlar(a, m)
     if TY in plat:
@@ -433,8 +533,8 @@ def bolum_fatura(a, m) -> str:
                   tl(r.trendyol_payi, 2) if r.trendyol_payi else "—", tl(r.fark, 2), rozet(r.durum)] for r in x.itertuples()]
         h.append("<h4>Reklam Bedeli faturaları</h4><p class='not'>Her reklam kampanyasının harcaması (reklam raporu) ile restorana "
                  "kesilen Reklam Bedeli faturaları. Bazı kampanyalarda bedelin bir bölümünü ya da tamamını Trendyol karşılıyor; "
-                 "bu kısım restorana faturalanmıyor ve raporda reklam maliyetine yazılmıyor. Günlük bütçeli kampanyalarda fatura her "
-                 "gün başında o günün bütçesi kadar kesiliyor; bazı kampanyalar başlangıçta tek seferde faturalanıyor. Kampanyanın adı, "
+                 "bu kısım restorana faturalanmıyor ve raporda reklam maliyetine yazılmıyor. Günlük veya ön ödemeli bütçeli kampanyalarda "
+                 "harcanmayan tutar iade faturası olarak kesilmez, Reklam Bakiyesi cüzdanında sonraki kampanyalar için kalır. Kampanyanın adı, "
                  "başladığı gün ve saattir (GGAASSDD).</p>")
         h.append(tablo(["Kampanya", "Tarih", "Reklam günü", "Harcama", "Restorana kesilen", "Fatura adedi", "Trendyol'un payı",
                         "Fatura − harcama", "Durum"], satir,
@@ -447,14 +547,27 @@ def bolum_fatura(a, m) -> str:
         h.append("<h3>Yemeksepeti</h3>")
         k = hesap.ys_fatura_kontrol(a, m)
         if not k.empty:
-            satir = [[etiket(r.bas, r.bit), r.fatura_no or "—", f"{sayi(r.siparis)} / {sayi(r.siparis_h)}", tl(r.brut, 2),
-                      tl(r.komisyon, 2), tl(r.cpc, 2), tl(r.kazanc, 2), tl(r.kazanc_h, 2), tl(r.fark, 2), rozet(r.durum)]
-                     for r in k.itertuples()]
+            od = hesap.odeme_ozeti(a, m).get(YS, {})
+            od_map = od.get("odenen_map", {})
+            od_var = od.get("odeme_var", False)
+            satir = []
+            for r in k.itertuples():
+                row = [etiket(r.bas, r.bit), r.fatura_no or "—", f"{sayi(r.siparis)} / {sayi(r.siparis_h)}", tl(r.brut, 2),
+                       tl(r.komisyon, 2), tl(r.cpc, 2), tl(r.kazanc, 2), tl(r.kazanc_h, 2), tl(r.fark, 2), rozet(r.durum)]
+                if od_var:
+                    if not r.fatura_no:
+                        row.append("—")
+                    elif r.fatura_no in od_map:
+                        row.append(rozet(f"Ödendi ({gun(od_map[r.fatura_no]['odeme_gun'])})"))
+                    else:
+                        row.append(rozet("Ödeme bekliyor"))
+                satir.append(row)
             h.append("<p class='not'>Fatura özetindeki her kalem sipariş listesinden yeniden hesaplandı: sipariş sayısı, brüt satış, "
                      "komisyon, işletme indirim ve kuponu, tahsil edilen nakit. Toplam kazanç = siparişlerin tahmini kazancı − "
                      "CPC reklam bedeli ve KDV'si.</p>")
-            h.append(tablo(["Dönem", "Fatura no", "Sipariş (fatura / liste)", "Brüt satış", "Komisyon", "CPC reklam", "Toplam kazanç",
-                            "Hesaplanan", "Fark", "Durum"], satir, sag=[3, 4, 5, 6, 7, 8]))
+            basliklar = ["Dönem", "Fatura no", "Sipariş (fatura / liste)", "Brüt satış", "Komisyon", "CPC reklam", "Toplam kazanç",
+                         "Hesaplanan", "Fark", "Durum"] + (["Ödeme"] if od_var else [])
+            h.append(tablo(basliklar, satir, sag=[3, 4, 5, 6, 7, 8]))
         if not a.ys_sapma.empty:
             x = a.ys_sapma[a.ys_sapma["magaza"] == m]
             x = x[(x["gun"] >= a.bas) & (x["gun"] <= a.son)]
@@ -464,7 +577,7 @@ def bolum_fatura(a, m) -> str:
                 h.append(f"<h4>Formülle tutmayan siparişler ({len(x)})</h4>" + tablo(
                     ["Sipariş zamanı", "Sipariş", "Ödeme", "Ara toplam", "İndirim+kupon", "Komisyon", "Tahmini kazanç", "Neden"],
                     satir, sag=[3, 4, 5, 6]))
-    return "".join(h)
+    return od_html + "".join(h)
 
 
 TREND_SUTUN = ["Dönem", "Platform", "Sipariş", "Sipariş/gün", "Brüt satış", "Ort. sepet", "Kampanya", "Komisyon", "Reklam",
@@ -495,9 +608,10 @@ def bolum_trend(a, m, t, tt) -> str:
                                                      goster=seyrek(n, 3))))
     h.append("</div>")
     seriler = []
+    eksen = tt[["bas", "bit"]]
     for p in hesap.platformlar(a, m):
-        x = t[t["platform"] == p]
-        seriler.append((p, list(x["siparis"] / x["gun"]), PLATFORM_RENK[p]))
+        x = eksen.merge(t[t["platform"] == p][["bas", "bit", "siparis", "gun"]], on=["bas", "bit"], how="left")
+        seriler.append((p, [np.nan if pd.isna(g) or not g else s / g for s, g in zip(x["siparis"], x["gun"])], PLATFORM_RENK[p]))
     h.append(grafik_kutu("Platforma göre günlük sipariş", "Fatura dönemi başına günlük ortalama; 2–3 günlük ay sonu dönemleri de karşılaştırılabilir.",
                          cizgi_grafik(et, seriler, lambda v: sayi(v, 0), lambda v: sayi(v, 1)),
                          lejant([(p, PLATFORM_RENK[p]) for p, _, _ in seriler])))
@@ -696,8 +810,8 @@ def bolum_kampanya(a, m) -> str:
 
 def bolum_reklam(a, m) -> str:
     h = ["<p class='not'>Reklam: platformda öne çıkmak için ödenen bedel (kampanyadan ayrı). Trendyol reklam raporu reklamdan gelen "
-         "satışı veriyor; Yemeksepeti'nde reklam raporu yok, CPC bedeli fatura özetinden alınıp aynı dönemin görüntülenme ve sipariş "
-         "sayılarıyla yan yana konuldu.</p>"]
+         "satışı veriyor. Yemeksepeti'nde CPC bedeli fatura özetinden alınıp aynı dönemin görüntülenme ve sipariş sayılarıyla yan "
+         "yana konuldu; CPC kampanya raporu yüklendiyse reklamdan gelen tıklama, sipariş ve ROAS ayrıca gösterilir.</p>"]
     plat = hesap.platformlar(a, m)
     r = hesap.ty_reklam_donem(a, m)
     if TY in plat and not r.empty and r["harcama"].sum() > 0:
@@ -743,6 +857,135 @@ def bolum_reklam(a, m) -> str:
                          f"{e(sayi(yuk['gor_gun'].mean()))} görüntülenme.</p>")
             elif y["cpc"].isna().all():
                 h.append("<p class='not'>Bu mağazanın Yemeksepeti fatura özeti olmadığı için CPC bedeli bilinmiyor.</p>")
+        cpc_r = hesap.ys_cpc_reklam_donem(a, m)
+        if not cpc_r.empty:
+            csatir = [[etiket(x.bas, x.bit), sayi(x.aktif_gun), sayi(x.tiklama), sayi(x.siparis),
+                       yuzde(oran(x.siparis, x.tiklama), 1), tl(x.ciro), tl(x.maliyet, 2),
+                       tl(x.fatura_cpc, 2) if not _bos(x.fatura_cpc) else "—",
+                       f"{sayi(x.roas, 1)}x" if not _bos(x.roas) else "—",
+                       tl(x.tik_basi, 2), tl(x.sip_basi, 2)] for x in cpc_r.itertuples()]
+            h.append("<h4>Yemeksepeti CPC kampanya performansı (ayrıntılı rapor)</h4>"
+                     "<p class='not'>Yemeksepeti Öne Çıkan (Premium Position) kampanyasından gelen tıklamalar, doğrudan reklam "
+                     "atfedilen siparişler ve ROAS. Harcama tutarı fatura özetindeki KDV hariç CPC bedeliyle birebir aynıdır.</p>"
+                     + tablo(["Dönem", "Aktif gün", "Menü tıklama", "Reklam siparişi", "Dönüşüm", "Reklam cirosu",
+                              "Harcama (KDV hariç)", "Fatura CPC", "ROAS", "Tıklama başı", "Sipariş başı"],
+                             csatir, sag=list(range(1, 11)),
+                             alt=["Toplam", sayi(cpc_r["aktif_gun"].sum()), sayi(cpc_r["tiklama"].sum()),
+                                  sayi(cpc_r["siparis"].sum()), yuzde(oran(cpc_r["siparis"].sum(), cpc_r["tiklama"].sum()), 1),
+                                  tl(cpc_r["ciro"].sum()), tl(cpc_r["maliyet"].sum(), 2),
+                                  tl(cpc_r["fatura_cpc"].sum(), 2),
+                                  f"{sayi(oran(cpc_r['ciro'].sum(), cpc_r['maliyet'].sum()), 1)}x",
+                                  tl(oran(cpc_r["maliyet"].sum(), cpc_r["tiklama"].sum()), 2),
+                                  tl(oran(cpc_r["maliyet"].sum(), cpc_r["siparis"].sum()), 2)]))
+    return "".join(h)
+
+
+GEC_45 = 45  # dk: bu süreyi aşan teslimat "geç" sayılır
+KANAL_ADI = {"TrendyolGo": "Trendyol Go uygulaması", "Trendyol": "Trendyol ana uygulama", "Galaxy": "Galaxy (Uber Eats / GetirYemek kanalı)",
+             "GetirYemek by Uber Eats": "GetirYemek by Uber Eats"}
+
+
+def _gecmis_magaza(a, m) -> tuple[pd.DataFrame, pd.DataFrame]:
+    s, k = a.ty_gecmis, a.ty_gecmis_urun
+    if s is None or s.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    no = a.magaza_no.get(m, {}).get(TY, "")
+    sec = (s["magaza_no"] == no) if no else (s["magaza"] == m)
+    s = s[sec | (s["magaza"] == m)]
+    if k is not None and not k.empty:
+        k = k[k["siparis"].isin(s["siparis"])]
+    return s, k
+
+
+def _sure_ozet(x: pd.DataFrame) -> list:
+    t = x["toplam_dk"].dropna()
+    return [sayi(t.median(), 0), sayi(t.quantile(0.9), 0) if len(t) else "—",
+            yuzde(oran((t > GEC_45).sum(), len(t)), 0) if len(t) else "—"]
+
+
+def bolum_operasyon(a, m) -> str:
+    s, k = _gecmis_magaza(a, m)
+    if s.empty:
+        return ("<p>Bu mağaza için Trendyol “Geçmiş Siparişler” dökümü yüklenmedi. Trendyol Go satıcı panelinde Siparişler › Geçmiş "
+                "Siparişler ekranından 15 günlük parçalar hâlinde Excel indirilip yüklenirse teslim süreleri, satış kanalı, ödeme "
+                "yöntemi, saat dağılımı ve ürün satışları burada görünür.</p>")
+    teslim = s[s["kalem"] > 0]
+    h = []
+    ilk, son = s["gun"].min(), s["gun"].max()
+    gun_sayisi = (son - ilk).days + 1 if ilk and son else 0
+    t = teslim["toplam_dk"].dropna()
+    h.append(f"<p>{e(gun(ilk))} {ilk.year} – {e(gun(son))} {son.year} arasında teslim edilen <b>{e(sayi(len(teslim)))}</b> sipariş "
+             f"(günde {e(sayi(oran(len(teslim), gun_sayisi), 1))}), menü fiyatıyla {e(tl(teslim['tutar'].sum()))}, ortalama sepet "
+             f"{e(tl(teslim['tutar'].mean()))}. Siparişten teslime medyan süre <b>{e(sayi(t.median(), 0))} dk</b>; "
+             f"{GEC_45} dakikayı aşan siparişlerin payı <b>{e(yuzde(oran((t > GEC_45).sum(), len(t)), 0))}</b>.</p>")
+    h.append("<p class='not'>Kaynak: Trendyol Go “Geçmiş Siparişler” Excel dökümü (ürün başına satır; sipariş tutarı = adet × birim fiyat, "
+             "indirimden önce). Teslim süresi: siparişin verildiği andan teslim edildi işaretine kadar. Kuryeye teslim ve teslim "
+             "işaretleri çoğu siparişte birkaç dakika arayla girildiği için hazırlık ile yol ayrı ölçülemiyor. Teslimat modeli restoran "
+             "kuryesi olduğu için süre bütünüyle restoranın kontrolünde. 4 saati aşan ya da eksi süreler "
+             "kayıt hatası sayılıp dışarıda bırakıldı. Bu döküm Trendyol'un 6 aylık sınırı nedeniyle analiz döneminin tamamını "
+             "kapsamayabilir; fatura ve trend bölümleri ondan bağımsızdır.</p>")
+    # aylık
+    ay = teslim.assign(ay=teslim["zaman"].dt.to_period("M"))
+    satir = []
+    for p, x in ay.groupby("ay"):
+        g0 = max(pd.Timestamp(p.start_time).date(), ilk)
+        g1 = min(pd.Timestamp(p.end_time).date(), son)
+        gs = (g1 - g0).days + 1
+        satir.append([f"{AY_UZUN[p.month - 1]} {p.year}" + (f" ({gs} gün)" if gs < p.days_in_month else ""), sayi(len(x)),
+                      sayi(oran(len(x), gs), 1), tl(x["tutar"].sum()), tl(x["tutar"].mean()), *_sure_ozet(x)])
+    h.append("<h4>Ay ay sipariş ve teslim süresi</h4>" + tablo(
+        ["Ay", "Sipariş", "Sipariş/gün", "Satış (menü fiyatı)", "Ort. sepet", "Medyan teslim (dk)", "En yavaş %10 (dk üstü)",
+         f"{GEC_45} dk üstü"], satir, sag=list(range(1, 8)),
+        alt=["Toplam", sayi(len(teslim)), sayi(oran(len(teslim), gun_sayisi), 1), tl(teslim["tutar"].sum()), tl(teslim["tutar"].mean()),
+             *_sure_ozet(teslim)]))
+    # kanal ve ödeme
+    for sutun, baslik, ad_haritasi in (("platform", "Satış kanalı", KANAL_ADI), ("odeme", "Ödeme yöntemi", {})):
+        satir = []
+        for d, x in sorted(teslim.groupby(sutun), key=lambda kv: -len(kv[1])):
+            satir.append([ad_haritasi.get(d, d) or "—", sayi(len(x)), yuzde(oran(len(x), len(teslim)), 0), tl(x["tutar"].sum()),
+                          tl(x["tutar"].mean()), sayi(x["toplam_dk"].median(), 0)])
+        h.append(f"<h4>{baslik}</h4>" + tablo([baslik, "Sipariş", "Pay", "Satış", "Ort. sepet", "Medyan teslim (dk)"], satir,
+                                               sag=[1, 2, 3, 4, 5]))
+    if (teslim["platform"] == "Galaxy").any():
+        h.append("<p class='not'>“Galaxy”, Trendyol dökümünde Uber Eats / GetirYemek üzerinden gelen siparişlerin platform tipi olarak "
+                 "görünüyor (Trendyol paneli bu kanalı “GetirYemek by Uber Eats” diye de adlandırıyor).</p>")
+    # saat ve gün
+    saat = teslim.assign(saat=teslim["zaman"].dt.hour)
+    satir = []
+    for hr, x in saat.groupby("saat"):
+        satir.append([f"{int(hr):02d}:00–{int(hr) + 1:02d}:00", sayi(len(x)), yuzde(oran(len(x), len(teslim)), 0), tl(x["tutar"].mean()),
+                      sayi(x["toplam_dk"].median(), 0),
+                      yuzde(oran((x["toplam_dk"] > GEC_45).sum(), x["toplam_dk"].notna().sum()), 0)])
+    hg = teslim.assign(hg=teslim["zaman"].dt.day_of_week)
+    tum_gunler = pd.Series(pd.date_range(ilk, son)).dt.day_of_week.value_counts()
+    gsatir = [[KISA_GUN[int(d)], sayi(len(x)), sayi(oran(len(x), tum_gunler.get(d, 0)), 1), tl(x["tutar"].mean()),
+               sayi(x["toplam_dk"].median(), 0)] for d, x in hg.groupby("hg")]
+    h.append("<div class='ikilik'><div><h4>Saat dağılımı</h4>" + tablo(
+        ["Saat", "Sipariş", "Pay", "Ort. sepet", "Medyan teslim (dk)", f"{GEC_45} dk üstü"], satir,
+        sag=[1, 2, 3, 4, 5]) + "</div><div><h4>Haftanın günleri</h4>" + tablo(
+        ["Gün", "Sipariş", "Günlük ort.", "Ort. sepet", "Medyan teslim (dk)"], gsatir, sag=[1, 2, 3, 4]) + "</div></div>")
+    # ürünler
+    if k is not None and not k.empty:
+        u = (k.groupby("urun").agg(adet=("adet", "sum"), ciro=("ciro", "sum"), siparis=("siparis", "nunique"))
+             .sort_values("ciro", ascending=False))
+        top = u.head(15)
+        satir = [[ad, sayi(r.adet), sayi(r.siparis), yuzde(oran(r.siparis, len(teslim)), 0), tl(r.ciro), yuzde(oran(r.ciro, u["ciro"].sum()), 0)]
+                 for ad, r in top.iterrows()]
+        h.append(f"<h4>En çok satan ürünler (ilk {len(top)}, toplam {len(u)} çeşit)</h4>" + tablo(
+            ["Ürün", "Adet", "Sipariş", "Siparişlerde görülme", "Satış", "Satıştaki pay"], satir, sag=[1, 2, 3, 4, 5]))
+    # iptal ve iade
+    ii = s[(s["durum"] != "") & (s["durum"] != "Teslim Edildi")]
+    if not ii.empty:
+        satir = [[zaman(r.zaman), r.siparis, KANAL_ADI.get(r.platform, r.platform) or "—", r.durum, tl(r.tutar, 2),
+                  tl(r.iade_tutar, 2) if r.iade_tutar else "—", r.iade_neden or "—", r.kusur or "—"]
+                 for r in ii.sort_values("zaman", ascending=False).itertuples()]
+        iade = ii[ii["durum"].str.contains("İade Onay", na=False)]
+        h.append(f"<h4>İptal ve iadeler ({len(ii)})</h4><p>{e(sayi((ii['durum'] == 'İptal Edildi').sum()))} iptal, "
+                 f"{e(sayi(len(iade)))} onaylanan iade (toplam {e(tl(iade['iade_tutar'].sum(), 2))}); onaylanan iadelerin "
+                 f"{e(sayi((iade['kusur'] == 'Satıcı kusurlu').sum()))} tanesi satıcı kusurlu sayıldı. Teslim edilen siparişlere göre "
+                 f"iade oranı {e(yuzde(oran(len(iade), len(teslim)), 1))}.</p>" + tablo(
+                     ["Sipariş zamanı", "Sipariş no", "Kanal", "Durum", "Sipariş tutarı", "İade tutarı", "Neden", "Kusur"], satir,
+                     sag=[4, 5]))
     return "".join(h)
 
 
@@ -826,16 +1069,22 @@ def surekli_reklam_html(a, m) -> str:
 
 
 def karsilastirma_paneli(a) -> str:
-    satir, seriler = [], []
+    satir, seriler, ham_seriler = [], [], []
     aylar = {}
+    tum_donemler: set = set()
     for i, m in enumerate(a.magazalar):
         y = hesap.aylar(a, m)
         for _, r in y.iterrows():
             aylar.setdefault(r["ay"], []).append((m, r))
         tt = hesap.toplam_trend(hesap.trend(a, m))
         if not tt.empty:
-            seriler.append((m, list(tt["siparis"] / tt["gun"]), ["--s1", "--s2", "--s3", "--s4"][i % 4]))
-            et = [etiket(b, s) for b, s in zip(tt["bas"], tt["bit"])]
+            donem_deger = {(r.bas, r.bit): r.siparis / r.gun if r.gun else np.nan for r in tt.itertuples()}
+            tum_donemler.update(donem_deger.keys())
+            ham_seriler.append((m, donem_deger, ["--s1", "--s2", "--s3", "--s4"][i % 4]))
+    sirali = sorted(tum_donemler)
+    et = [etiket(b, s) for b, s in sirali]
+    for m, dmap, renk in ham_seriler:
+        seriler.append((m, [dmap.get(k, np.nan) for k in sirali], renk))
     for ay in sorted(aylar):
         top = {k: 0.0 for k in ("gun", "siparis", "brut", "kampanya", "komisyon", "reklam", "kalan")}
         for m, r in aylar[ay]:
@@ -847,7 +1096,7 @@ def karsilastirma_paneli(a) -> str:
             for k in top:
                 top[k] = r[k] if k == "gun" else top[k] + r[k]
         if len(aylar[ay]) > 1:
-            satir.append([Ham(f"<b>{e(c)}</b>") for c in [et_ay, "İki mağaza", sayi(top["gun"]), sayi(top["siparis"]),
+            satir.append([Ham(f"<b>{e(c)}</b>") for c in [et_ay, f"{len(aylar[ay])} mağaza toplam", sayi(top["gun"]), sayi(top["siparis"]),
                           sayi(oran(top["siparis"], top["gun"]), 1), tl(top["brut"]), tl(top["kampanya"]), tl(top["komisyon"]),
                           tl(top["reklam"]), tl(top["kalan"]), tl(oran(top["kalan"], top["gun"])), yuzde(oran(top["kalan"], top["brut"]))]])
     h = []
@@ -1004,13 +1253,20 @@ def uret(a, g, olusturma: datetime | None = None) -> str:
                           tl(tt["komisyon"].sum()), tl(tt["reklam"].sum()), tl(tt["kalan"].sum()), yuzde(oran(tt["kalan"].sum(), tt["brut"].sum())),
                           Ham(f'<span class="rozet {"kotu" if any(u.seviye == "hata" for u in uy) else "iyi"}">'
                               f'{sum(u.seviye == "hata" for u in uy)} hata, {sum(u.seviye == "uyari" for u in uy)} uyarı</span>')])
-        bolumler = [("fatura", "1. Fatura kontrolü", bolum_fatura(a, m)), ("trend", "2. Trend", bolum_trend(a, m, t, tt)),
+        else:
+            no_ys = a.magaza_no.get(m, {}).get(YS, "")
+            etiket_plat = f"Yemeksepeti ({no_ys})" if no_ys else "Hazır"
+            genel.append([m, etiket_plat, "0", "0 TL", "0 TL", "0 TL", "0 TL", "0 TL", "—",
+                          Ham('<span class="rozet">Veri bekleniyor</span>')])
+        bolumler = [("fatura", "1. Fatura ve ödeme kontrolü", bolum_fatura(a, m)), ("trend", "2. Trend", bolum_trend(a, m, t, tt)),
                     ("algi", "3. Müşteri algısı", bolum_algi(a, m)), ("kampanya", "4. Kampanyaların etkisi", bolum_kampanya(a, m)),
                     ("reklam", "5. Reklamların etkisi", bolum_reklam(a, m))]
+        if TY in a.magaza_no.get(m, {}) or (not a.ty_gecmis.empty and (a.ty_gecmis["magaza"] == m).any()):
+            bolumler.append(("operasyon", "6. Trendyol sipariş operasyonu", bolum_operasyon(a, m)))
         ic = '<div class="icindekiler">' + "".join(f'<a href="#{sid}-{k}">{e(b)}</a>' for k, b, _ in bolumler) + "</div>"
         govde = "".join(f'<h2 id="{sid}-{k}">{e(b)}</h2>{h}' for k, b, h in bolumler)
         no = a.magaza_no.get(m, {})
-        kimlik = [f"{'Trendyol mağaza no' if p == TY else 'Yemeksepeti şube'} {no[p]}" for p in (TY, YS) if p in no and p in plat]
+        kimlik = [f"{'Trendyol mağaza no' if p == TY else 'Yemeksepeti şube'} {no[p]}" for p in (TY, YS) if p in no]
         alt = " · ".join(kimlik + [f"veri aralığı {gun(a.bas)} – {gun(a.son)} {a.son.year}"])
         sekmeler.append(f'<button type="button" data-sekme="{sid}" aria-selected="false">{e(m)}</button>')
         paneller.append(f'<section data-panel="{sid}"><h2 class="magaza-basligi">{e(m)}</h2>'
@@ -1025,7 +1281,7 @@ def uret(a, g, olusturma: datetime | None = None) -> str:
     ozet = tablo(["Mağaza", "Platform", "Sipariş", "Brüt satış", "İndirim ve kupon", "Komisyon", "Reklam", "Restorana kalan", "Kalan %",
                   "Kontroller"], genel, sag=[2, 3, 4, 5, 6, 7, 8]) if genel else ""
     aralik = f"{a.bas.day} {AY_UZUN[a.bas.month - 1]} – {a.son.day} {AY_UZUN[a.son.month - 1]} {a.son.year}"
-    platform_adlari = " ve ".join(p for p in (TY, YS) if (a.siparis["platform"] == p).any())
+    platform_adlari = " ve ".join(p for p in (TY, YS) if not a.siparis.empty and (a.siparis["platform"] == p).any())
     return ("<!doctype html><html lang='tr'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>Paket servis raporu</title><style>{CSS}</style></head><body><div class='sayfa'>"
             f"<header><h1>Paket servis raporu</h1><p>{e(platform_adlari)} · {e(', '.join(a.magazalar))} · {e(aralik)} · "

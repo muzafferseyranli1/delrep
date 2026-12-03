@@ -25,6 +25,13 @@ KDV = 0.20
 AY = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"]
 AY_UZUN = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
 DUSUK_PUAN = 3.0  # bu puan ve altı "düşük" sayılır
+YS_SUBE_ADLARI = {"pjz7": "Yerinde Pide", "ithr": "Yerinde Tandır", "qic4": "Kıymalı"}
+TY_MAGAZA_ADLARI = {"479288": "Yerinde Tandır", "3046": "Yerinde Pide"}
+BILINEN_MAGAZALAR = {
+    "Kıymalı": {YS: "qic4"},
+    "Yerinde Pide": {YS: "pjz7"},
+    "Yerinde Tandır": {YS: "ithr", TY: "479288"},
+}
 
 
 # ---------------------------------------------------------------- dönemler
@@ -125,6 +132,13 @@ class Analiz:
     uyarilar: list = field(default_factory=list)
     urun: pd.DataFrame = field(default_factory=pd.DataFrame)  # platform, magaza, gun, urun, adet, ciro
     magaza_no: dict = field(default_factory=dict)  # mağaza adı -> {platform: numara}
+    ty_ekstre: pd.DataFrame = field(default_factory=pd.DataFrame)
+    ty_stopaj: pd.DataFrame = field(default_factory=pd.DataFrame)
+    ys_odeme: pd.DataFrame = field(default_factory=pd.DataFrame)
+    ys_reklam: pd.DataFrame = field(default_factory=pd.DataFrame)
+    ty_gecmis: pd.DataFrame = field(default_factory=pd.DataFrame)  # sipariş düzeyi: teslim süreleri, platform, ödeme, iade
+    ty_gecmis_urun: pd.DataFrame = field(default_factory=pd.DataFrame)
+    platform_aralik: dict = field(default_factory=dict)  # (magaza, platform) -> (ilk_gun, son_gun)
 
 
 BOS = pd.DataFrame()
@@ -239,7 +253,8 @@ def _ys_siparisler(g: Girdi):
         return BOS, BOS, BOS
     df = _en_yeni(df, ["Sipariş No"])
     fat = df["Faturalandırılabilir"].astype(str).str.strip().str.lower()
-    e = df[fat.isin(["evet", "yes", "y", "true", "1"])]
+    e = df[fat.isin(["evet", "yes", "y", "true", "1"])].copy()
+    e = e[e["Siparişin Alındığı Zaman"].fillna("").astype(str).str.strip() != ""]
 
     def n(c):
         return sayilar(e[c]) if c in e.columns else pd.Series(0.0, index=e.index)
@@ -247,8 +262,11 @@ def _ys_siparisler(g: Girdi):
     ara, ind, kup = n("Ara Toplam"), n("İndirim (İşletme tarafından karşılandı)"), n("Kupon (İşletme tarafından karşılandı)")
     kom, vergi, rek = n("Komisyon"), n("Vergi ücreti"), n("Reklam ücreti")
     joker = e.get("Pazarlama ücretlerinin nedenleri", pd.Series("", index=e.index)).astype(str).str.contains("Joker", case=False)
+    sube_no = e["Şube No"].astype(str).str.strip()
+    restoran_ad = e["Restoran Adı"].map(_ad)
+    magaza_ad = sube_no.map(YS_SUBE_ADLARI).fillna(restoran_ad)
     o = pd.DataFrame({
-        "magaza": e["Restoran Adı"].map(_ad), "magaza_no": e["Şube No"].astype(str).str.strip(),
+        "magaza": np.where(restoran_ad != "", restoran_ad, magaza_ad), "magaza_no": sube_no,
         "siparis": e["Sipariş No"].astype(str).str.strip(), "zaman": tarih_iso(e["Siparişin Alındığı Zaman"]),
         "uygulama": "Yemeksepeti",
         "odeme": np.where(e["Ödeme Türü"].astype(str).str.strip() == "Online", "Online", "Kapıda"),
@@ -312,6 +330,12 @@ def _ys_fatura(g: Girdi, ys: pd.DataFrame) -> pd.DataFrame:
                     aday.append(m)
             if len(aday) == 1:
                 f.at[i, "magaza"] = aday[0]
+        for dosya, grp in f.groupby("_dosya"):
+            es = grp.loc[grp["magaza"] != "", "magaza"]
+            if len(es):
+                f.loc[(f["_dosya"] == dosya) & (f["magaza"] == ""), "magaza"] = es.mode().iloc[0]
+        if ys["magaza"].nunique() == 1:
+            f.loc[f["magaza"] == "", "magaza"] = ys["magaza"].iloc[0]
     return f
 
 
@@ -466,10 +490,228 @@ def _ys_perf(g: Girdi) -> pd.DataFrame:
     if df is None:
         return BOS
     df = _en_yeni(df, ["Restoran No", "Tarih"])
-    p = pd.DataFrame({"magaza": df["Şube Adı"].map(_ad), "gun": tarih_iso(df["Tarih"]).dt.date})
+    sube_no = _no(df["Restoran No"])
+    ad = df["Şube Adı"].map(_ad) if "Şube Adı" in df.columns else pd.Series("", index=df.index)
+    p = pd.DataFrame({
+        "magaza_no": sube_no,
+        "magaza": np.where(ad != "", ad, sube_no.map(YS_SUBE_ADLARI).fillna(sube_no)),
+        "gun": tarih_iso(df["Tarih"]).dt.date,
+    })
     for c, k in PERF_SAYISAL.items():
-        p[k] = sayilar(df[c]) if c in df.columns else 0.0
+        p[k] = sayilar(df[c]).fillna(0.0) if c in df.columns else 0.0
     return p.dropna(subset=["gun"])
+
+
+def _ty_ekstre(g: Girdi, magaza_adlari: dict) -> pd.DataFrame:
+    df = g.tablolar.get("ty_ekstre")
+    if df is None or df.empty:
+        return BOS
+    no = _no(df["Mağaza No'su"]).replace({"nan": "", "-": ""}) if "Mağaza No'su" in df.columns else pd.Series("", index=df.index)
+    ad = df["Mağaza Adı"].fillna("").map(_ad).replace({"nan": "", "-": ""}) if "Mağaza Adı" in df.columns else pd.Series("", index=df.index)
+    e = pd.DataFrame({
+        "zaman": tarih_tr(df["İşlem Tarihi"]),
+        "vade": tarih_tr(df["Vade Tarihi"]) if "Vade Tarihi" in df.columns else pd.NaT,
+        "sip_zaman": tarih_tr(df["Sipariş Tarihi"]) if "Sipariş Tarihi" in df.columns else pd.NaT,
+        "fis": df["Fiş Türü"].fillna("").astype(str).str.strip(),
+        "kalem": df["Kalem NO"].fillna("").astype(str).str.strip(),
+        "dekont": df["Dekont NO"].fillna("").astype(str).str.strip() if "Dekont NO" in df.columns else "",
+        "odeme_no": _no(df["Ödeme Numarası"]).replace({"nan": "", "-": ""}) if "Ödeme Numarası" in df.columns else "",
+        "siparis": _no(df["Sipariş No"]).replace({"nan": "", "-": ""}) if "Sipariş No" in df.columns else "",
+        "fatura_no": df["Komisyon Faturası No"].fillna("").astype(str).str.strip().replace({"nan": "", "-": ""})
+        if "Komisyon Faturası No" in df.columns else "",
+        "borc": sayilar(df["Borç"]).fillna(0.0),
+        "alacak": sayilar(df["Alacak"]).fillna(0.0),
+        "aciklama": df["Açıklama"].fillna("").astype(str).str.strip() if "Açıklama" in df.columns else "",
+        "magaza_no": no,
+        "magaza": ad,
+        "_dosya": df["_dosya"],
+        "_zaman": df["_zaman"],
+    })
+    e["gun"] = e["zaman"].dt.date
+    # Dosya bazında hesap seviyesi satırları (Ödeme, Stopaj, Reklam Bedeli) o dosyadaki mağazaya bağlanır
+    for dosya, grp in e.groupby("_dosya"):
+        nolar = [x for x in grp["magaza_no"] if x]
+        adlar = [x for x in grp["magaza"] if x]
+        d_no = pd.Series(nolar).mode().iloc[0] if nolar else ""
+        d_ad = pd.Series(adlar).mode().iloc[0] if adlar else ""
+        if not d_ad and d_no:
+            d_ad = magaza_adlari.get(d_no) or TY_MAGAZA_ADLARI.get(d_no, d_no)
+        mask = e["_dosya"] == dosya
+        e.loc[mask & (e["magaza_no"] == ""), "magaza_no"] = d_no
+        e.loc[mask & (e["magaza"] == ""), "magaza"] = d_ad
+    e["magaza"] = np.where(e["magaza"] != "", e["magaza"], e["magaza_no"].map(magaza_adlari).fillna(e["magaza_no"]))
+    return _en_yeni(e, ["magaza", "zaman", "fis", "kalem", "dekont", "odeme_no", "borc", "alacak"]).reset_index(drop=True)
+
+
+def _ty_stopaj(g: Girdi, magaza_adlari: dict) -> pd.DataFrame:
+    df = g.tablolar.get("ty_stopaj")
+    if df is None or df.empty:
+        return BOS
+    df = df.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+    stopaj_col = next((c for c in df.columns if "Toplam E-ticaret Stopaj" in c or "Bidirilen" in c or "Bildirilen" in c),
+                      "Hesaplanan Stopaj Tutarı")
+    no = _no(df["Mağaza No'su"]) if "Mağaza No'su" in df.columns else pd.Series("", index=df.index)
+    s = pd.DataFrame({
+        "magaza_no": no,
+        "magaza": no.map(lambda x: magaza_adlari.get(x) or TY_MAGAZA_ADLARI.get(x, x)),
+        "beyan": df["Stopaj Beyan Dönemi"].fillna("").astype(str).str.strip(),
+        "tip": df["İşlem Tipi"].fillna("").astype(str).str.strip(),
+        "siparis": _no(df["Sipariş Numarası"]),
+        "kayit": _no(df["Kayıt Numarası"]),
+        "zaman": tarih_tr(df["Sipariş Tarihi"]),
+        "kdv_dahil": sayilar(df["Ürün Tutarı (KDV Dahil)"]).fillna(0.0),
+        "matrah": sayilar(df["E-ticaret Stopaj Matrahı (KDV Hariç Ürün Bedeli)"]).fillna(0.0),
+        "stopaj": sayilar(df[stopaj_col]).fillna(0.0),
+        "_zaman": df["_zaman"],
+    })
+    return _en_yeni(s, ["magaza_no", "kayit"]).reset_index(drop=True)
+
+
+def _ys_odeme(g: Girdi, ys_f: pd.DataFrame) -> pd.DataFrame:
+    df = g.tablolar.get("ys_odeme")
+    if df is None or df.empty:
+        return BOS
+    df = _en_yeni(df, ["Ödeme No"])
+    o = pd.DataFrame({
+        "odeme_no": _no(df["Ödeme No"]),
+        "sozlesme": df.get("Sözleşme No", pd.Series("", index=df.index)).fillna("").astype(str).str.strip(),
+        "gun": tarih_iso(df["Ödeme Tarihi"]).dt.date,
+        "tutar": sayilar(df["Toplam Ödeme"]).fillna(0.0),
+        "siparis": sayilar(df["Sipariş Sayısı"]).fillna(0).astype(int),
+        "faturalar": df["Ekli Faturaların ID'leri"].fillna("").astype(str).str.strip(),
+        "_dosya": df["_dosya"],
+    })
+    fat_magaza = ys_f[ys_f["magaza"] != ""].set_index("fatura_no")["magaza"].to_dict() if not ys_f.empty else {}
+    ys_tek = ys_f[ys_f["magaza"] != ""]["magaza"].unique() if not ys_f.empty else []
+
+    def bul(fstr: str) -> str:
+        ids = [x.strip() for x in fstr.split(",") if x.strip()]
+        es = [fat_magaza[i] for i in ids if i in fat_magaza]
+        if es:
+            return pd.Series(es).mode().iloc[0]
+        return ys_tek[0] if len(ys_tek) == 1 else ""
+
+    o["magaza"] = o["faturalar"].map(bul)
+    return o.dropna(subset=["gun"]).sort_values("gun").reset_index(drop=True)
+
+
+def _ys_reklam(g: Girdi, ys_adlar: dict) -> pd.DataFrame:
+    df = g.tablolar.get("ys_reklam")
+    if df is None or df.empty:
+        return BOS
+    no = df["Şube ID"].fillna("").astype(str).str.strip()
+    ad = df["Şube Adı"].fillna("").map(_ad) if "Şube Adı" in df.columns else pd.Series("", index=df.index)
+    mag = np.where(ad != "", ad, no.map(lambda x: ys_adlar.get(x) or YS_SUBE_ADLARI.get(x, x)))
+    r = pd.DataFrame({
+        "magaza_no": no,
+        "magaza": mag,
+        "gun": tarih_iso(df["Tarih"]).dt.date,
+        "urun": df.get("Reklam ürünü", pd.Series("", index=df.index)).fillna("").astype(str).str.strip(),
+        "durum": df.get("Durum", pd.Series("", index=df.index)).fillna("").astype(str).str.strip(),
+        "kampanya": df["Kampanya ID"].fillna("").astype(str).str.strip(),
+        "tiklama": sayilar(df["Menü görüntülenmesi (tıklama)"]).fillna(0.0),
+        "siparis": sayilar(df["Siparişler"]).fillna(0.0),
+        "ciro": sayilar(df["Satış cirosu"]).fillna(0.0),
+        "maliyet": sayilar(df["Maliyet"]).fillna(0.0),
+        "roas": sayilar(df.get("Reklam yatırımının getirisi", pd.Series(np.nan, index=df.index))),
+        "_zaman": df["_zaman"],
+    })
+    return _en_yeni(r.dropna(subset=["gun"]), ["magaza_no", "kampanya", "gun"]).reset_index(drop=True)
+
+
+def _metin(df: pd.DataFrame, sutun: str) -> pd.Series:
+    if sutun not in df.columns:
+        return pd.Series("", index=df.index)
+    return df[sutun].fillna("").astype(str).str.strip().replace({"nan": "", "NaT": ""})
+
+
+def _zaman_sutun(df: pd.DataFrame, sutun: str) -> pd.Series:
+    if sutun not in df.columns:
+        return pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+    s = df[sutun]
+    if not pd.api.types.is_datetime64_any_dtype(s):
+        dolu = s.notna() & (s.astype(str).str.strip() != "")
+        s = s.where(dolu)
+    return tarih_tr(s)
+
+
+GECMIS_SUTUNLAR = ["magaza_no", "magaza", "siparis", "platform", "odeme", "zaman", "kurye", "teslim", "tutar", "adet",
+                   "kalem", "durum", "iade_tutar", "iade_neden", "kusur", "_zaman"]
+
+
+def _ty_gecmis(g: Girdi, magaza_adlari: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Trendyol 'Geçmiş Siparişler' dökümü: (sipariş düzeyi, ürün kalemi düzeyi).
+
+    Excel dökümü ürün başına bir satırdır ve sipariş tutarı içermez: tutar = Σ adet × birim fiyat.
+    Elle derlenen iptal/iade listesi (CSV) sipariş başına bir satırdır, 'Sipariş Tutarı' ve iade alanları taşır;
+    aynı sipariş Excel'de de varsa iade bilgisi o siparişe eklenir.
+    """
+    df = g.tablolar.get("ty_gecmis")
+    if df is None or df.empty:
+        return BOS, BOS
+    no_sutun = "Restoran Id" if "Restoran Id" in df.columns else "Şube Id"
+    no = _no(df[no_sutun]) if no_sutun in df.columns else pd.Series("", index=df.index)
+    adlar = no.map(lambda x: magaza_adlari.get(x) or TY_MAGAZA_ADLARI.get(x, x))
+    if "Restoran Adı" in df.columns:
+        adlar = adlar.where(no.isin(list(magaza_adlari) + list(TY_MAGAZA_ADLARI)), _metin(df, "Restoran Adı"))
+    t = pd.DataFrame({
+        "magaza_no": no, "magaza": adlar,
+        "siparis": _no(df["Sipariş Numarası"]),
+        "platform": _metin(df, "Platform tipi"),
+        "odeme": _metin(df, "Ödeme Yöntemi"),
+        "zaman": _zaman_sutun(df, "Sipariş Tarihi"),
+        "kurye": _zaman_sutun(df, "Kuryeye Teslim Tarihi"),
+        "teslim": _zaman_sutun(df, "Teslim Tarihi"),
+        "urun": _metin(df, "Ürün Adı"),
+        "adet": sayilar(df["Adet"]) if "Adet" in df.columns else 0.0,
+        "fiyat": sayilar(df["Birim Fiyatı"]) if "Birim Fiyatı" in df.columns else 0.0,
+        "siparis_tutari": sayilar(df["Sipariş Tutarı"]) if "Sipariş Tutarı" in df.columns else 0.0,
+        "durum": _metin(df, "Sipariş Statüsü"),
+        "iade_tutar": sayilar(df["İade Tutarı"]) if "İade Tutarı" in df.columns else 0.0,
+        "iade_neden": _metin(df, "İade Nedeni"),
+        "kusur": _metin(df, "Kusur"),
+        "_dosya": df["_dosya"], "_zaman": df["_zaman"],
+    })
+    t = t[t["siparis"] != ""]
+    kalem_mi = t["urun"] != ""
+    k = t[kalem_mi].copy()
+    k["ciro"] = k["adet"] * k["fiyat"]
+    # aynı sipariş farklı dökümlerde tekrar edebilir: her siparişin kalemleri en yeni dosyadan alınır
+    if not k.empty:
+        son_dosya = k.sort_values("_zaman", kind="stable").groupby(["magaza_no", "siparis"])["_dosya"].last()
+        k = k.merge(son_dosya.rename("_son").reset_index(), on=["magaza_no", "siparis"])
+        k = k[k["_dosya"] == k["_son"]].drop(columns="_son")
+    ilk = {c: "first" for c in ("magaza", "platform", "odeme", "zaman", "kurye", "teslim", "durum", "_zaman")}
+    s = (k.groupby(["magaza_no", "siparis"], as_index=False)
+         .agg(**{c: (c, f) for c, f in ilk.items()}, tutar=("ciro", "sum"), adet=("adet", "sum"), kalem=("urun", "size"))
+         if not k.empty else pd.DataFrame(columns=GECMIS_SUTUNLAR))
+    s["iade_tutar"], s["iade_neden"], s["kusur"] = 0.0, "", ""
+    ozet = _en_yeni(t[~kalem_mi], ["magaza_no", "siparis"])
+    if not ozet.empty:
+        ozet = ozet.assign(tutar=ozet["siparis_tutari"], adet=0.0, kalem=0)
+        anahtar = s.set_index(["magaza_no", "siparis"]).index
+        oz_idx = ozet.set_index(["magaza_no", "siparis"]).index
+        ortak = oz_idx.isin(anahtar)
+        if ortak.any():  # Excel'deki siparişe iptal/iade bilgisini ekle
+            ek = ozet[ortak].set_index(["magaza_no", "siparis"])
+            s = s.set_index(["magaza_no", "siparis"])
+            for c in ("iade_tutar", "iade_neden", "kusur"):
+                s.loc[ek.index, c] = ek[c]
+            s.loc[ek.index, "durum"] = ek["durum"].where(ek["durum"] != "", s.loc[ek.index, "durum"])
+            s = s.reset_index()
+        s = pd.concat([s, ozet[~ortak][GECMIS_SUTUNLAR]], ignore_index=True)
+    s = s[GECMIS_SUTUNLAR].copy()
+    for c in ("zaman", "kurye", "teslim"):
+        s[c] = pd.to_datetime(s[c], errors="coerce").astype("datetime64[ns]")
+    s["gun"] = s["zaman"].dt.date
+    s["hazirlik_dk"] = (s["kurye"] - s["zaman"]).dt.total_seconds() / 60
+    s["yol_dk"] = (s["teslim"] - s["kurye"]).dt.total_seconds() / 60
+    s["toplam_dk"] = (s["teslim"] - s["zaman"]).dt.total_seconds() / 60
+    for c in ("hazirlik_dk", "yol_dk", "toplam_dk"):  # saat kayması ya da eksik kayıt kaynaklı uç değerleri at
+        s.loc[(s[c] < 0) | (s[c] > 240), c] = np.nan
+    k = k.assign(gun=k["zaman"].dt.date)[["magaza_no", "magaza", "siparis", "gun", "urun", "adet", "ciro"]] if not k.empty else BOS
+    return s.sort_values(["magaza", "zaman"]).reset_index(drop=True), k.reset_index(drop=True) if not k.empty else BOS
 
 
 # ---------------------------------------------------------------- ana kurulum
@@ -484,12 +726,15 @@ def kur(g: Girdi, baslangic: date) -> Analiz:
 
     magaza_adlari = {}
     if not ty_s.empty:
-        magaza_adlari.update(ty_s.drop_duplicates("magaza_no").set_index("magaza_no")["magaza"].to_dict())
+        for no, ad in zip(ty_s["magaza_no"], ty_s["magaza"]):
+            if pd.notna(no) and str(no).strip().lower() not in ("", "nan") and ad:
+                magaza_adlari.setdefault(str(no).strip(), ad)
     if "ty_reklam" in g.tablolar:
         r0 = g.tablolar["ty_reklam"]
         if "Şube Adı" in r0:
             for no, ad in zip(_no(r0["Şube No"]), r0["Şube Adı"].map(_ad)):
-                magaza_adlari.setdefault(no, ad)
+                if no and no.lower() != "nan" and ad:
+                    magaza_adlari.setdefault(no, ad)
     ys_adlar = ys_o.drop_duplicates("magaza_no").set_index("magaza_no")["magaza"].to_dict() if not ys_o.empty else {}
 
     ty_f = _ty_fatura(g, ty_dosya)
@@ -497,7 +742,19 @@ def kur(g: Girdi, baslangic: date) -> Analiz:
     ty_rk, ty_rf = _reklam_kampanyalari(ty_r, ty_f)
     if not ty_f.empty and len(ty_rf):
         ty_f = ty_f.merge(ty_rf[["fatura_no", "kampanya"]], on="fatura_no", how="left")
+    ty_ek = _ty_ekstre(g, magaza_adlari)
+    if not ty_ek.empty:
+        for no, ad in zip(ty_ek["magaza_no"], ty_ek["magaza"]):
+            if pd.notna(no) and str(no).strip().lower() not in ("", "nan") and ad:
+                magaza_adlari.setdefault(str(no).strip(), ad)
+    ty_st = _ty_stopaj(g, magaza_adlari)
+    ty_gec, ty_gec_urun = _ty_gecmis(g, magaza_adlari)
     ys_f = _ys_fatura(g, ys_o)
+    ys_od = _ys_odeme(g, ys_f)
+    ys_rk = _ys_reklam(g, ys_adlar)
+    for no, ad in (zip(ys_rk["magaza_no"], ys_rk["magaza"]) if not ys_rk.empty else []):
+        if no and ad:
+            ys_adlar.setdefault(no, ad)
     ys_p = _ys_perf(g)
     ty_d = _ty_deg(g, magaza_adlari)
     ys_d = _ys_deg(g, ys_o, ys_adlar)
@@ -507,6 +764,8 @@ def kur(g: Girdi, baslangic: date) -> Analiz:
     online = ty_dosya[ty_dosya["tur"] == "ty_online"] if not ty_dosya.empty else BOS
     if not online.empty:
         uclar[TY] = max(donem_bit(d) for d in online["donem"])
+    elif not ty_ek.empty:
+        uclar[TY] = max(ty_ek["gun"].dropna())
     if not ys_p.empty:
         uclar[YS] = max(ys_p["gun"])
     elif not ys_o.empty:
@@ -519,17 +778,73 @@ def kur(g: Girdi, baslangic: date) -> Analiz:
     bas = baslangic
     dlist = donemler(bas, son)
 
-    sip = pd.concat([x for x in (ty_o, ys_o) if not x.empty], ignore_index=True)
-    sip["gun"] = sip["zaman"].dt.date
-    sip["donem"] = sip["gun"].map(donem_bas)
-    for c in ("reklam", "iade", "kampanya", "platform_ind", "bilinmeyen"):
-        sip[c] = sip[c].fillna(0.0)
-    sip["diger"] = (sip["brut"] - sip["iade"] - sip["kampanya"] - sip["komisyon"] - sip["reklam"] - sip["kalan"]).round(2)
-    kamp = pd.concat([x for x in (ty_k, ys_k) if not x.empty], ignore_index=True)
-    if len(kamp):
+    sip_parca = [x for x in (ty_o, ys_o) if not x.empty]
+    if sip_parca:
+        sip = pd.concat(sip_parca, ignore_index=True)
+        sip["gun"] = sip["zaman"].dt.date
+        sip["donem"] = sip["gun"].map(donem_bas)
+        for c in ("reklam", "iade", "kampanya", "platform_ind", "bilinmeyen"):
+            sip[c] = sip[c].fillna(0.0)
+        sip["diger"] = (sip["brut"] - sip["iade"] - sip["kampanya"] - sip["komisyon"] - sip["reklam"] - sip["kalan"]).round(2)
+    else:
+        sip = pd.DataFrame(columns=["magaza", "platform", "siparis", "zaman", "gun", "donem", "uygulama", "odeme",
+                                    "brut", "iade", "kampanya", "platform_ind", "komisyon", "reklam", "kalan", "diger",
+                                    "bilinmeyen", "joker"])
+    kamp_parca = [x for x in (ty_k, ys_k) if not x.empty]
+    kamp = pd.concat(kamp_parca, ignore_index=True) if kamp_parca else BOS
+    if len(kamp) and not sip.empty:
         kamp = kamp.merge(sip[["platform", "siparis", "gun", "brut"]], on=["platform", "siparis"], how="left")
 
-    magazalar = sorted(set(sip["magaza"]) | (set(ty_r["magaza"]) if not ty_r.empty else set()))
+    numaralar: dict = {}
+    for no, ad in magaza_adlari.items():
+        numaralar.setdefault(ad, {})[TY] = no
+    for no, ad in ys_adlar.items():
+        numaralar.setdefault(ad, {})[YS] = no
+
+    magaza_kumesi = (
+        (set(sip["magaza"]) if not sip.empty else set())
+        | (set(ty_r["magaza"]) if not ty_r.empty else set())
+        | (set(ty_ek["magaza"]) if not ty_ek.empty else set())
+        | (set(ys_rk["magaza"]) if not ys_rk.empty else set())
+    )
+    if magaza_kumesi & set(BILINEN_MAGAZALAR):
+        magaza_kumesi.add("Kıymalı")
+        for m_ad, m_nolar in BILINEN_MAGAZALAR.items():
+            if m_ad in magaza_kumesi:
+                for p_ad, p_no in m_nolar.items():
+                    numaralar.setdefault(m_ad, {}).setdefault(p_ad, p_no)
+    magazalar = sorted(magaza_kumesi)
+
+    platform_aralik: dict = {}
+    uc_aralik = lambda s: (s.dropna().min(), s.dropna().max()) if len(s.dropna()) else (None, None)  # noqa: E731
+    for m in magazalar:
+        s_m = sip[sip["magaza"] == m] if not sip.empty else BOS
+        # Trendyol kapsamı
+        ty_s_m = s_m[s_m["platform"] == TY] if not s_m.empty else BOS
+        ty_onl_m = online[online["magaza"] == m] if not online.empty else BOS
+        ty_ek_m = ty_ek[ty_ek["magaza"] == m] if not ty_ek.empty else BOS
+        ty_r_m = ty_r[ty_r["magaza"] == m] if not ty_r.empty else BOS
+        ty_s_min, ty_s_max = uc_aralik(ty_s_m["gun"]) if len(ty_s_m) else (None, None)
+        ty_ek_min, _ = uc_aralik(ty_ek_m["gun"]) if len(ty_ek_m) else (None, None)
+        ty_r_min, _ = uc_aralik(ty_r_m["gun"]) if len(ty_r_m) else (None, None)
+        ty_ilks = [d for d in (ty_s_min, ty_ek_min, ty_r_min) if d is not None]
+        ty_sons = [d for d in (
+            max(donem_bit(x) for x in ty_onl_m["donem"]) if len(ty_onl_m) else None,
+            ty_s_max if not len(ty_onl_m) else None,
+        ) if d is not None]
+        if ty_ilks and ty_sons:
+            platform_aralik[(m, TY)] = (min(ty_ilks), min(son, max(ty_sons)))
+        # Yemeksepeti kapsamı
+        ys_s_m = s_m[s_m["platform"] == YS] if not s_m.empty else BOS
+        ys_p_m = ys_p[ys_p["magaza"] == m] if not ys_p.empty else BOS
+        ys_f_m = ys_f[ys_f["magaza"] == m] if not ys_f.empty else BOS
+        ys_s_min, ys_s_max = uc_aralik(ys_s_m["gun"]) if len(ys_s_m) else (None, None)
+        _, ys_p_max = uc_aralik(ys_p_m["gun"]) if len(ys_p_m) else (None, None)
+        ys_f_min, ys_f_max = (ys_f_m["bas"].dropna().min(), ys_f_m["bit"].dropna().max()) if len(ys_f_m) else (None, None)
+        ys_ilks = [d for d in (ys_s_min, ys_f_min) if d is not None]
+        ys_sons = [d for d in (ys_p_max, ys_s_max, ys_f_max) if d is not None]
+        if ys_ilks and ys_sons:
+            platform_aralik[(m, YS)] = (min(ys_ilks), min(son, max(ys_sons)))
 
     # ---- Yemeksepeti sipariş düzeyi sapmalar
     ys_sapma = BOS
@@ -572,16 +887,12 @@ def kur(g: Girdi, baslangic: date) -> Analiz:
                                      "adet": sayilar(yu["Adet"]), "ciro": sayilar(yu["Gelir"])}).dropna(subset=["magaza", "gun"]))
     urun = pd.concat(urunler, ignore_index=True) if urunler else BOS
 
-    numaralar: dict = {}
-    for no, ad in magaza_adlari.items():
-        numaralar.setdefault(ad, {})[TY] = no
-    for no, ad in ys_adlar.items():
-        numaralar.setdefault(ad, {})[YS] = no
-
     a = Analiz(bas=bas, son=son, donemler=dlist, magazalar=magazalar, siparis=sip, kampanya=kamp,
                ty_dosya=ty_dosya, ty_satir_sapma=ty_sapma, ty_fatura=ty_f, ty_reklam=ty_r, ty_reklam_kampanya=ty_rk,
                ty_deg=ty_d, ys_fatura=ys_f, ys_sapma=ys_sapma, ys_perf=ys_p, ys_deg=ys_d,
-               kapsam={"uclar": uclar, "ty_satir": len(ty_s)}, uyarilar=uyarilar, urun=urun, magaza_no=numaralar)
+               kapsam={"uclar": uclar, "ty_satir": len(ty_s)}, uyarilar=uyarilar, urun=urun, magaza_no=numaralar,
+               ty_ekstre=ty_ek, ty_stopaj=ty_st, ys_odeme=ys_od, ys_reklam=ys_rk, ty_gecmis=ty_gec, ty_gecmis_urun=ty_gec_urun,
+               platform_aralik=platform_aralik)
     _uyarilari_topla(a)
     return a
 
@@ -596,7 +907,26 @@ def _pencere(df: pd.DataFrame, a: Analiz, sutun="gun") -> pd.DataFrame:
 
 def platformlar(a: Analiz, m: str) -> list[str]:
     s = a.siparis
+    if s.empty:
+        return []
     return [p for p in (TY, YS) if ((s["magaza"] == m) & (s["platform"] == p)).any()]
+
+
+def magaza_donemler(a: Analiz, m: str) -> list[tuple[date, date]]:
+    """Mağazanın analiz penceresi içinde aktif olduğu ilk dönemden a.son'a kadar dönemler."""
+    parcalar = []
+    if not a.siparis.empty:
+        s = a.siparis[(a.siparis["magaza"] == m) & (a.siparis["gun"] >= a.bas) & (a.siparis["gun"] <= a.son)]
+        if len(s):
+            parcalar.append(s["gun"].min())
+    if not a.ys_fatura.empty:
+        yf = a.ys_fatura[(a.ys_fatura["magaza"] == m) & (a.ys_fatura["bit"] >= a.bas) & (a.ys_fatura["bas"] <= a.son)]
+        if len(yf):
+            parcalar.append(max(a.bas, yf["bas"].min()))
+    if not parcalar:
+        return []
+    ilk = max(a.bas, donem_bas(min(parcalar)))
+    return [d for d in a.donemler if d[1] >= ilk]
 
 
 def ty_reklam_faturasi(a: Analiz, m: str) -> pd.DataFrame:
@@ -626,15 +956,21 @@ def ty_reklam_gunluk(a: Analiz, m: str) -> pd.DataFrame:
 
 def trend(a: Analiz, m: str) -> pd.DataFrame:
     """Dönem × platform: sipariş, brüt, iade, kampanya, komisyon, reklam, diğer, restorana kalan."""
+    if a.siparis.empty:
+        return BOS
     s = _pencere(a.siparis[a.siparis["magaza"] == m], a)
     rf = ty_reklam_faturasi(a, m)
     tr = a.ty_reklam[a.ty_reklam["magaza"] == m] if not a.ty_reklam.empty else BOS
     rg = ty_reklam_gunluk(a, m)
     yf = a.ys_fatura[a.ys_fatura["magaza"] == m] if not a.ys_fatura.empty else BOS
+    plat = platformlar(a, m)
     satirlar = []
-    for b, e in a.donemler:
+    for b, e in magaza_donemler(a, m):
         gun = (e - b).days + 1
-        for p in platformlar(a, m):
+        for p in plat:
+            pa = a.platform_aralik.get((m, p))
+            if pa and (e < donem_bas(pa[0]) or b > donem_bit(pa[1])):
+                continue
             x = s[(s["platform"] == p) & (s["gun"] >= b) & (s["gun"] <= e)]
             satis = x[x["brut"] > 0]
             r = {"bas": b, "bit": e, "gun": gun, "platform": p, "siparis": len(satis), "brut": x["brut"].sum(),
@@ -653,7 +989,10 @@ def trend(a: Analiz, m: str) -> pd.DataFrame:
             else:
                 fx = yf[(yf["bas"] == b) | ((yf["bas"] <= b) & (yf["bit"] >= e))] if not yf.empty else BOS
                 if len(fx):
-                    cpc = (fx["cpc"] * (1 + KDV)).sum() + (fx["diger_ek"] * (1 + KDV)).sum()
+                    # Çakışan fatura dönemlerinde CPC mükerrer sayılmasın: bas == b öncelikli
+                    tam = fx[fx["bas"] == b]
+                    u = tam if len(tam) else fx.iloc[:1]
+                    cpc = (u["cpc"] * (1 + KDV)).sum() + (u["diger_ek"] * (1 + KDV)).sum()
                     r["reklam"] += cpc
                     r["kalan"] -= cpc
                 elif len(satis):
@@ -731,7 +1070,10 @@ def ty_reklam_donem(a: Analiz, m: str) -> pd.DataFrame:
     s = _pencere(a.siparis[(a.siparis["magaza"] == m) & (a.siparis["platform"] == TY) & (a.siparis["brut"] > 0)], a)
     rg = ty_reklam_gunluk(a, m)
     rows = []
-    for b, e in a.donemler:
+    for b, e in magaza_donemler(a, m):
+        pa = a.platform_aralik.get((m, TY))
+        if pa and (e < donem_bas(pa[0]) or b > donem_bit(pa[1])):
+            continue
         x = r[(r["gun"] >= b) & (r["gun"] <= e)] if not r.empty else BOS
         fx = rf[(rf["gun"] >= b) & (rf["gun"] <= e)] if not rf.empty else BOS
         sx = s[(s["gun"] >= b) & (s["gun"] <= e)]
@@ -769,27 +1111,61 @@ def ty_reklamli_gunler(a: Analiz, m: str) -> pd.DataFrame:
 
 def ys_reklam_donem(a: Analiz, m: str) -> pd.DataFrame:
     p = _pencere(a.ys_perf[a.ys_perf["magaza"] == m], a) if not a.ys_perf.empty else BOS
-    s = _pencere(a.siparis[(a.siparis["magaza"] == m) & (a.siparis["platform"] == YS)], a)
+    s = _pencere(a.siparis[(a.siparis["magaza"] == m) & (a.siparis["platform"] == YS)], a) if not a.siparis.empty else BOS
     yf = a.ys_fatura[a.ys_fatura["magaza"] == m] if not a.ys_fatura.empty else BOS
     rows = []
-    for b, e in a.donemler:
+    for b, e in magaza_donemler(a, m):
         x = p[(p["gun"] >= b) & (p["gun"] <= e)] if len(p) else BOS
-        sx = s[(s["gun"] >= b) & (s["gun"] <= e)]
+        sx = s[(s["gun"] >= b) & (s["gun"] <= e)] if len(s) else BOS
         fx = yf[yf["bas"] == b] if len(yf) else BOS
         rows.append({"bas": b, "bit": e, "gun": (e - b).days + 1,
                      "cpc": (fx["cpc"].sum() * (1 + KDV)) if len(fx) else np.nan,
-                     "joker": sx["reklam"].sum(), "joker_siparis": int(sx["joker"].sum()),
+                     "joker": sx["reklam"].sum() if len(sx) else 0.0,
+                     "joker_siparis": int(sx["joker"].sum()) if len(sx) else 0,
                      "goruntulenme": x["goruntulenme"].sum() if len(x) else np.nan, "menu": x["menu"].sum() if len(x) else np.nan,
                      "sepet": x["sepet"].sum() if len(x) else np.nan, "musteri": x["musteri"].sum() if len(x) else np.nan,
-                     "siparis": int((sx["brut"] > 0).sum())})
+                     "siparis": int((sx["brut"] > 0).sum()) if len(sx) else 0})
+    return pd.DataFrame(rows)
+
+
+def ys_cpc_reklam_donem(a: Analiz, m: str) -> pd.DataFrame:
+    """Yemeksepeti CPC kampanya raporu (ayrıntılı_rapor_*.xlsx): tıklama, sipariş, ciro, harcama, ROAS."""
+    if a.ys_reklam.empty:
+        return BOS
+    r = _pencere(a.ys_reklam[a.ys_reklam["magaza"] == m], a)
+    if r.empty:
+        return BOS
+    yf = a.ys_fatura[a.ys_fatura["magaza"] == m] if not a.ys_fatura.empty else BOS
+    rows = []
+    for b, e in magaza_donemler(a, m):
+        x = r[(r["gun"] >= b) & (r["gun"] <= e)]
+        if x.empty:
+            continue
+        fx = yf[yf["bas"] == b] if len(yf) else BOS
+        maliyet = x["maliyet"].sum()
+        ciro = x["ciro"].sum()
+        tiklama = x["tiklama"].sum()
+        siparis = x["siparis"].sum()
+        rows.append({
+            "bas": b, "bit": e, "aktif_gun": int((x.groupby("gun")["maliyet"].sum() > 0).sum()),
+            "tiklama": tiklama, "siparis": siparis, "ciro": ciro,
+            "maliyet": maliyet, "maliyet_kdv": maliyet * (1 + KDV),
+            "fatura_cpc": fx["cpc"].sum() if len(fx) else np.nan,
+            "fark": (fx["cpc"].sum() - maliyet) if len(fx) else np.nan,
+            "roas": ciro / maliyet if maliyet > 0 else np.nan,
+            "tik_basi": maliyet / tiklama if tiklama > 0 else np.nan,
+            "sip_basi": maliyet / siparis if siparis > 0 else np.nan,
+        })
     return pd.DataFrame(rows)
 
 
 def ys_fatura_kontrol(a: Analiz, m: str) -> pd.DataFrame:
+    if a.siparis.empty:
+        return BOS
     s = a.siparis[(a.siparis["magaza"] == m) & (a.siparis["platform"] == YS)]
     yf = a.ys_fatura[a.ys_fatura["magaza"] == m] if not a.ys_fatura.empty else BOS
     rows = []
-    for b, e in a.donemler:
+    for b, e in magaza_donemler(a, m):
         x = s[(s["gun"] >= b) & (s["gun"] <= e)]
         fx = yf[yf["bas"] == b] if len(yf) else BOS
         hesap = {"siparis": len(x), "brut": (x["brut"] - x["ys_kupon"]).sum(), "komisyon": x["ham_kom"].sum(),
@@ -806,9 +1182,16 @@ def ys_fatura_kontrol(a: Analiz, m: str) -> pd.DataFrame:
                          "cpc": f.cpc, "kazanc": f.toplam_kazanc, "kazanc_h": beklenen, "fark": round(f.toplam_kazanc - beklenen, 2),
                          "durum": "Tuttu" if not sorun else "Fark: " + ", ".join(sorun)})
         elif len(x):
-            rows.append({"bas": b, "bit": e, "fatura_no": "", "siparis": np.nan, "siparis_h": hesap["siparis"],
-                         "brut": np.nan, "brut_h": hesap["brut"], "komisyon": np.nan, "komisyon_h": hesap["komisyon"],
-                         "cpc": np.nan, "kazanc": np.nan, "kazanc_h": hesap["kazanc"], "fark": np.nan, "durum": "Fatura özeti yok"})
+            kap = yf[(yf["bas"] <= b) & (yf["bit"] >= e)] if len(yf) else BOS
+            if len(kap):
+                f = kap.iloc[0]
+                rows.append({"bas": b, "bit": e, "fatura_no": f.fatura_no, "siparis": np.nan, "siparis_h": hesap["siparis"],
+                             "brut": np.nan, "brut_h": hesap["brut"], "komisyon": np.nan, "komisyon_h": hesap["komisyon"],
+                             "cpc": np.nan, "kazanc": np.nan, "kazanc_h": hesap["kazanc"], "fark": np.nan, "durum": "Toplu faturada"})
+            else:
+                rows.append({"bas": b, "bit": e, "fatura_no": "", "siparis": np.nan, "siparis_h": hesap["siparis"],
+                             "brut": np.nan, "brut_h": hesap["brut"], "komisyon": np.nan, "komisyon_h": hesap["komisyon"],
+                             "cpc": np.nan, "kazanc": np.nan, "kazanc_h": hesap["kazanc"], "fark": np.nan, "durum": "Fatura özeti yok"})
     return pd.DataFrame(rows)
 
 
@@ -868,10 +1251,15 @@ def kampanyalar(a: Analiz, m: str) -> pd.DataFrame:
 
 def kampanya_donem(a: Analiz, m: str) -> pd.DataFrame:
     """Dönem × platform: kampanyalı sipariş payı ve kampanya maliyetinin brüt satışa oranı."""
+    if a.siparis.empty:
+        return BOS
     s = _pencere(a.siparis[(a.siparis["magaza"] == m) & (a.siparis["brut"] > 0)], a)
     rows = []
-    for b, e in a.donemler:
+    for b, e in magaza_donemler(a, m):
         for p in platformlar(a, m):
+            pa = a.platform_aralik.get((m, p))
+            if pa and (e < donem_bas(pa[0]) or b > donem_bit(pa[1])):
+                continue
             x = s[(s["platform"] == p) & (s["gun"] >= b) & (s["gun"] <= e)]
             rows.append({"bas": b, "bit": e, "platform": p, "siparis": len(x), "kampanyali": int((x["kampanya"] > 0).sum()),
                          "maliyet": x["kampanya"].sum(), "brut": x["brut"].sum()})
@@ -890,13 +1278,18 @@ def degerlendirmeler(a: Analiz, m: str) -> pd.DataFrame:
 
 
 def algi_donem(a: Analiz, m: str) -> pd.DataFrame:
+    if a.siparis.empty:
+        return BOS
     d = degerlendirmeler(a, m)
     d = _pencere(d, a) if not d.empty else d
     s = _pencere(a.siparis[(a.siparis["magaza"] == m) & (a.siparis["brut"] > 0)], a)
     p = _pencere(a.ys_perf[a.ys_perf["magaza"] == m], a) if not a.ys_perf.empty else BOS
     rows = []
-    for b, e in a.donemler:
+    for b, e in magaza_donemler(a, m):
         for pl in platformlar(a, m):
+            pa = a.platform_aralik.get((m, pl))
+            if pa and (e < donem_bas(pa[0]) or b > donem_bit(pa[1])):
+                continue
             x = d[(d["platform"] == pl) & (d["gun"] >= b) & (d["gun"] <= e)] if len(d) else BOS
             n_sip = int(((s["platform"] == pl) & (s["gun"] >= b) & (s["gun"] <= e)).sum())
             r = {"bas": b, "bit": e, "platform": pl, "siparis": n_sip, "adet": len(x),
@@ -1076,8 +1469,8 @@ def ay_ayrintisi(a: Analiz, m: str, bas: date, son: date) -> dict:
     sonuc = {}
     saat = satis.groupby([satis["zaman"].dt.hour, "platform"]).size().unstack(fill_value=0)
     sonuc["saat"] = saat.reindex(columns=plat, fill_value=0)
-    gunler = pd.Series(pd.date_range(bas, son)).dt.weekday.value_counts()
-    hg = satis.groupby([satis["zaman"].dt.weekday, "platform"]).size().unstack(fill_value=0).reindex(range(7), fill_value=0)
+    gunler = pd.Series(pd.date_range(bas, son)).dt.day_of_week.value_counts()
+    hg = satis.groupby([satis["zaman"].dt.day_of_week, "platform"]).size().unstack(fill_value=0).reindex(range(7), fill_value=0)
     sonuc["haftagunu"] = hg.reindex(columns=plat, fill_value=0).div(gunler.reindex(range(7)).replace(0, np.nan), axis=0)
     t = trend(a, m)
     t = t[(t["bas"] >= bas) & (t["bit"] <= son)].groupby("platform")[["siparis", "brut", "kampanya", "komisyon", "reklam", "diger",
@@ -1103,6 +1496,180 @@ def ay_ayrintisi(a: Analiz, m: str, bas: date, son: date) -> dict:
     return sonuc
 
 
+# ---------------------------------------------------------------- ödeme ve hakediş kontrolü
+
+
+def _ay_etiketten(metin: str) -> tuple[int, int] | None:
+    parca = str(metin).strip().split()
+    if len(parca) != 2 or parca[0] not in AY_UZUN:
+        return None
+    try:
+        return (int(parca[1]), AY_UZUN.index(parca[0]) + 1)
+    except ValueError:
+        return None
+
+
+def odeme_ozeti(a: Analiz, m: str) -> dict:
+    """Trendyol (Cari Ekstre + Stopaj + Reklam cüzdanı) ve Yemeksepeti (Faturalar + Ödemeler + Faturalanmamış siparişler)."""
+    sonuc: dict = {}
+
+    # ---- Trendyol Go
+    ek = a.ty_ekstre[a.ty_ekstre["magaza"] == m] if not a.ty_ekstre.empty else BOS
+    st = a.ty_stopaj[a.ty_stopaj["magaza"] == m] if not a.ty_stopaj.empty else BOS
+    tr = a.ty_reklam[a.ty_reklam["magaza"] == m] if not a.ty_reklam.empty else BOS
+    tf = a.ty_fatura[a.ty_fatura["magaza"] == m] if not a.ty_fatura.empty else BOS
+    ty_s = a.siparis[(a.siparis["magaza"] == m) & (a.siparis["platform"] == TY)] if not a.siparis.empty else BOS
+    if len(ek):
+        ek = ek[ek["gun"] >= a.bas].copy()
+    if len(ek):
+        topla = lambda f, col="borc": float(ek.loc[ek["fis"] == f, col].sum())  # noqa: E731
+        satis = topla("Satış", "alacak")
+        gelen_havale = topla("Gelen Havale", "alacak")
+        indirim = topla("İndirim", "borc")
+        kupon = topla("Kupon", "borc")
+        komisyon = topla("Komisyon Faturası", "borc")
+        kapida_kom = topla("Kapıda Ödeme İşlemleri Komisyon Kesinti Faturası", "borc")
+        reklam_bedeli = topla("Reklam Bedeli", "borc")
+        stopaj = topla("E-ticaret Stopajı", "borc")
+        odeme = topla("Ödeme", "borc")
+        bilinen_fis = {
+            "Satış", "Gelen Havale", "İndirim", "Kupon", "Komisyon Faturası",
+            "Kapıda Ödeme İşlemleri Komisyon Kesinti Faturası", "Reklam Bedeli", "E-ticaret Stopajı", "Ödeme",
+        }
+        diger_rows = ek[~ek["fis"].isin(bilinen_fis)]
+        diger_net = float((diger_rows["alacak"] - diger_rows["borc"]).sum())
+        net_hakedis = satis + gelen_havale - indirim - kupon - komisyon - kapida_kom - reklam_bedeli - stopaj + diger_net
+        beklenen = round(net_hakedis - odeme, 2)
+        faturasiz_sip = set(ek.loc[(ek["fis"] == "Satış") & (ek["fatura_no"] == ""), "siparis"]) - {""}
+        faturasiz_satir = ek[ek["siparis"].isin(faturasiz_sip)] if faturasiz_sip else BOS
+        faturasiz_tutar = float((faturasiz_satir["alacak"] - faturasiz_satir["borc"]).sum()) if len(faturasiz_satir) else 0.0
+        odemeler = ek[ek["fis"] == "Ödeme"].sort_values("zaman", ascending=False).reset_index(drop=True)
+
+        # Reklam cüzdanı: satın alınan Reklam Bedeli - fiili harcanan reklam (Trendyol'un karşıladıkları dahil)
+        rek_fatura = float(tf[tf["tip"] == "Reklam Bedeli"]["tutar"].sum()) if len(tf) else reklam_bedeli
+        rek_harcama = float(tr["harcama"].sum()) if len(tr) else np.nan
+        rk = a.ty_reklam_kampanya[a.ty_reklam_kampanya["magaza"] == m] if not a.ty_reklam_kampanya.empty else BOS
+        ty_pay = float(rk["trendyol_payi"].sum()) if len(rk) else 0.0
+        restoran_rek_harcama = (rek_harcama - ty_pay) if pd.notna(rek_harcama) else np.nan
+        reklam_bakiye = (reklam_bedeli - restoran_rek_harcama) if pd.notna(restoran_rek_harcama) else np.nan
+
+        # Stopaj beyanı karşılaştırması
+        stopaj_beyan = float(st["stopaj"].sum()) if len(st) else 0.0
+        stopaj_fark = 0.0
+        if len(st):
+            st_ay = st.assign(_ym=st["beyan"].map(_ay_etiketten)).dropna(subset=["_ym"]).groupby("_ym")["stopaj"].sum()
+            ek_st = ek[ek["fis"] == "E-ticaret Stopajı"].copy()
+            ek_st["_ym"] = ek_st["gun"].map(lambda d: (d.year, d.month))
+            ek_ay = ek_st.groupby("_ym")["borc"].sum()
+            ortak_ay = set(st_ay.index) & set(ek_ay.index)
+            if ortak_ay:
+                stopaj_fark = round(sum(float(ek_ay[k]) - float(st_ay[k]) for k in ortak_ay), 2)
+
+        sonuc[TY] = {
+            "ekstre_var": True,
+            "ilk": ek["gun"].min(),
+            "son": ek["gun"].max(),
+            "satis": satis,
+            "indirim": indirim + kupon,
+            "komisyon": komisyon + kapida_kom,
+            "reklam_bedeli": reklam_bedeli,
+            "stopaj": stopaj,
+            "gelen_havale": gelen_havale,
+            "diger_net": diger_net,
+            "net_hakedis": net_hakedis,
+            "odeme": odeme,
+            "odeme_adet": len(odemeler),
+            "beklenen": beklenen,
+            "odemeler": odemeler,
+            "faturasiz_siparis": len(faturasiz_sip),
+            "faturasiz_tutar": faturasiz_tutar,
+            "reklam_fatura": rek_fatura,
+            "reklam_harcama": rek_harcama,
+            "trendyol_reklam_payi": ty_pay,
+            "reklam_bakiye": reklam_bakiye,
+            "stopaj_beyan": stopaj_beyan,
+            "stopaj_fark": stopaj_fark,
+            "stopaj_df": st,
+        }
+    elif len(ty_s) or len(tf):
+        ty_s_win = ty_s[ty_s["gun"] >= a.bas] if len(ty_s) else BOS
+        tf_win = tf[tf["zaman"].dt.date >= a.bas] if len(tf) else BOS
+        rek_fat = float(tf_win[tf_win["tip"] == "Reklam Bedeli"]["tutar"].sum()) if len(tf_win) else 0.0
+        hakedis = (float(ty_s_win["kalan"].sum()) if len(ty_s_win) else 0.0) - rek_fat
+        sonuc[TY] = {
+            "ekstre_var": False,
+            "ilk": ty_s_win["gun"].min() if len(ty_s_win) else None,
+            "son": ty_s_win["gun"].max() if len(ty_s_win) else None,
+            "net_hakedis": hakedis,
+            "reklam_bedeli": rek_fat,
+            "stopaj_beyan": float(st["stopaj"].sum()) if len(st) else 0.0,
+        }
+
+    # ---- Yemeksepeti
+    yf = a.ys_fatura[(a.ys_fatura["magaza"] == m) & (a.ys_fatura["bit"] >= a.bas)].copy() if not a.ys_fatura.empty else BOS
+    ys_s = a.siparis[(a.siparis["magaza"] == m) & (a.siparis["platform"] == YS) & (a.siparis["gun"] >= a.bas)] if not a.siparis.empty else BOS
+    if len(yf) or len(ys_s):
+        yo = a.ys_odeme.copy() if not a.ys_odeme.empty else BOS
+        fat_set = set(yf["fatura_no"]) if len(yf) else set()
+        odenen_id_map: dict[str, dict] = {}
+        fark_kayitlari = []
+        if len(yo) and len(yf):
+            yf_odeme = yf.set_index("fatura_no")["toplam_odeme"].to_dict()
+            for _, row in yo.iterrows():
+                ids = [x.strip() for x in str(row.faturalar).split(",") if x.strip()]
+                es = [i for i in ids if i in fat_set]
+                if not es:
+                    continue
+                grup_bekl = sum(float(yf_odeme[i]) for i in es)
+                if len(es) == len(ids) and abs(float(row.tutar) - grup_bekl) > 1.0:
+                    fark_kayitlari.append({"odeme_no": row.odeme_no, "gun": row.gun, "fatura": grup_bekl, "odeme": float(row.tutar)})
+                for i in es:
+                    odenen_id_map[i] = {"odeme_no": row.odeme_no, "odeme_gun": row.gun, "odeme_tutar": float(row.tutar)}
+        odenen_fat = yf[yf["fatura_no"].isin(odenen_id_map)] if len(yf) else BOS
+        odenmemis_fat = yf[~yf["fatura_no"].isin(odenen_id_map)].sort_values("bas", ascending=False) if len(yf) else BOS
+
+        # Aynı ödemeye birden fazla fatura bağlıysa banka ödemesi mükerrer toplanmasın
+        if len(yo) and len(yf):
+            eslesen_od = yo[yo["faturalar"].map(lambda s: any(i.strip() in fat_set for i in str(s).split(",")))]
+            banka_odenen = float(eslesen_od["tutar"].sum())
+            odeme_adet = len(eslesen_od)
+        else:
+            banka_odenen, odeme_adet = 0.0, 0
+
+        son_fat_bit = yf["bit"].max() if len(yf) else None
+        if len(ys_s):
+            faturasiz_s = ys_s[ys_s["gun"] > son_fat_bit] if son_fat_bit is not None else ys_s
+        else:
+            faturasiz_s = BOS
+        faturasiz_kazanc = float(faturasiz_s["kalan"].sum()) if len(faturasiz_s) else 0.0
+        faturasiz_nakit = float(faturasiz_s["nakit"].sum()) if len(faturasiz_s) else 0.0
+        faturasiz_alacak = round(faturasiz_kazanc - faturasiz_nakit, 2)
+        odenmemis_tutar = float(odenmemis_fat["toplam_odeme"].sum()) if len(odenmemis_fat) else 0.0
+        sonuc[YS] = {
+            "odeme_var": len(yo) > 0,
+            "fatura_adet": len(yf),
+            "toplam_kazanc": float(yf["toplam_kazanc"].sum()) if len(yf) else 0.0,
+            "tahsil_nakit": float(yf["nakit"].sum()) if len(yf) else 0.0,
+            "odenecek_toplam": float(yf["toplam_odeme"].sum()) if len(yf) else 0.0,
+            "odenen_adet": len(odenen_fat),
+            "odeme_kayit_adet": odeme_adet,
+            "banka_odenen": banka_odenen,
+            "odenmemis_adet": len(odenmemis_fat),
+            "odenmemis_tutar": odenmemis_tutar,
+            "odenmemis_df": odenmemis_fat,
+            "odenen_map": odenen_id_map,
+            "fark_kayitlari": fark_kayitlari,
+            "son_fatura_bit": son_fat_bit,
+            "faturasiz_adet": len(faturasiz_s),
+            "faturasiz_brut": float(faturasiz_s["brut"].sum()) if len(faturasiz_s) else 0.0,
+            "faturasiz_kazanc": faturasiz_kazanc,
+            "faturasiz_nakit": faturasiz_nakit,
+            "faturasiz_alacak": faturasiz_alacak,
+            "beklenen_toplam": round(odenmemis_tutar + faturasiz_alacak, 2),
+        }
+    return sonuc
+
+
 # ---------------------------------------------------------------- uyarılar
 
 def _tl(x: float) -> str:
@@ -1117,6 +1684,17 @@ def _uyarilari_topla(a: Analiz) -> None:
             U.append(Uyari("", "hata", f"Yemeksepeti {etiket(r.bas, r.bit)} fatura özeti ({r.fatura_no}) hiçbir mağazanın siparişleriyle "
                            "eşleşmedi: sipariş sayısı ya da brüt satış tutmuyor, veya o dönemin sipariş listesi eksik."))
     for m in a.magazalar:
+        plat = platformlar(a, m)
+        if not plat and (a.ty_ekstre.empty or not (a.ty_ekstre["magaza"] == m).any()):
+            kod = a.magaza_no.get(m, {}).get(YS, "—")
+            U.append(Uyari(m, "bilgi", f"{m} (Yemeksepeti şube kodu: {kod}) için bu dönemde henüz sipariş veya fatura verisi yok; altyapı yeni veri için hazır."))
+            continue
+        if TY in plat and YS in plat:
+            ty_a = a.platform_aralik.get((m, TY))
+            ys_a = a.platform_aralik.get((m, YS))
+            if ty_a and ys_a and ty_a[1] < min(a.son, ys_a[1]) - timedelta(days=3):
+                U.append(Uyari(m, "uyari", f"Trendyol Go verisi {ty_a[1].strftime('%d.%m.%Y')} tarihine kadar mevcut; "
+                               f"sonraki dönemlerde ({ty_a[1].strftime('%d.%m.%Y')} sonrası) yalnız Yemeksepeti verisi gösterildi."))
         for tur, ad in (("ty_online", "komisyon"), ("ty_kapida", "kapıda ödeme")):
             k = ty_komisyon_kontrol(a, m, tur)
             if k.empty:
@@ -1159,7 +1737,7 @@ def _uyarilari_topla(a: Analiz) -> None:
             bilinmeyen = f[~f["tip"].isin(["Komisyon Faturası", "Kapıda Ödeme İşlemleri Komisyon Kesinti Faturası", "Reklam Bedeli"])]
             for tip, x in bilinmeyen.groupby("tip"):
                 U.append(Uyari(m, "bilgi", f"Trendyol fatura listesinde incelenmeyen fatura türü: “{tip}” ({len(x)} adet, {_tl(x['tutar'].sum())})."))
-        if platformlar(a, m).count(YS):
+        if YS in plat:
             k = ys_fatura_kontrol(a, m)
             yok = k[k["durum"] == "Fatura özeti yok"] if not k.empty else k
             if len(yok):
@@ -1167,6 +1745,22 @@ def _uyarilari_topla(a: Analiz) -> None:
             fark = k[k["durum"].str.startswith("Fark")] if not k.empty else k
             for _, r in fark.iterrows():
                 U.append(Uyari(m, "hata", f"Yemeksepeti {etiket(r.bas, r.bit)} faturası: {r.durum[6:]} tutmuyor."))
+        od = odeme_ozeti(a, m)
+        if TY in od and od[TY].get("ekstre_var"):
+            ty_od = od[TY]
+            U.append(Uyari(m, "bilgi", f"Trendyol cari hesap ({ty_od['ilk'].strftime('%d.%m')}–{ty_od['son'].strftime('%d.%m.%Y')}): "
+                           f"bankaya ödenen {_tl(ty_od['odeme'])} ({ty_od['odeme_adet']} ödeme), beklenen bakiye {_tl(ty_od['beklenen'])} "
+                           f"(stopaj {_tl(ty_od['stopaj'])} dahil)."))
+            if abs(ty_od["stopaj_fark"]) > 5:
+                U.append(Uyari(m, "uyari", f"Trendyol cari ekstre stopajı ile Stopaj Bildirimi arasında {_tl(ty_od['stopaj_fark'])} fark var."))
+        if YS in od:
+            ys_od = od[YS]
+            if ys_od["fark_kayitlari"]:
+                U.append(Uyari(m, "hata", f"Yemeksepeti ödeme listesi ile fatura Toplam Ödeme tutarı {len(ys_od['fark_kayitlari'])} kayıtta tutmuyor."))
+            if ys_od["odenmemis_adet"]:
+                U.append(Uyari(m, "bilgi", f"Yemeksepeti: faturası kesilmiş henüz ödenmemiş {ys_od['odenmemis_adet']} dönem ({_tl(ys_od['odenmemis_tutar'])})."))
+            if ys_od["fatura_adet"] == 0 and ys_od["faturasiz_adet"] > 0:
+                U.append(Uyari(m, "uyari", f"Yemeksepeti: {ys_od['faturasiz_adet']} sipariş için henüz fatura özeti/ödeme yok (tahmini alacak {_tl(ys_od['faturasiz_alacak'])})."))
         if not a.ys_sapma.empty:
             x = _pencere(a.ys_sapma[a.ys_sapma["magaza"] == m], a)
             dus = x[x["neden"].str.contains("Kazanç beklenenden")]
@@ -1175,7 +1769,8 @@ def _uyarilari_topla(a: Analiz) -> None:
             ko = x[x["neden"].str.contains("Komisyon oranı") & ~x["neden"].str.contains("Kazanç")]
             if len(ko):
                 U.append(Uyari(m, "uyari", f"Yemeksepeti'nde {len(ko)} siparişte komisyon oranı olağandan farklı."))
-        s = a.siparis[(a.siparis["magaza"] == m)]
-        bil = s[s["bilinmeyen"].abs() > 0]
-        if len(bil):
-            U.append(Uyari(m, "uyari", f"Trendyol detayında tanınmayan işlem tipi: {len(bil)} sipariş."))
+        if not a.siparis.empty:
+            s = a.siparis[(a.siparis["magaza"] == m)]
+            bil = s[s["bilinmeyen"].abs() > 0]
+            if len(bil):
+                U.append(Uyari(m, "uyari", f"Trendyol detayında tanınmayan işlem tipi: {len(bil)} sipariş."))

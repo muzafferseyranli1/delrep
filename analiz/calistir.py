@@ -21,7 +21,7 @@ import hesap  # noqa: E402
 import okuma  # noqa: E402
 import rapor  # noqa: E402
 
-VARSAYILAN_BASLANGIC = date(2026, 9, 1)
+VARSAYILAN_BASLANGIC = date(2026, 1, 1)
 
 
 def baslangic() -> date:

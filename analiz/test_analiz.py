@@ -192,5 +192,190 @@ class UctanUca(unittest.TestCase):
         self.assertEqual(calistir.main(self.girdi, os.path.join(self.d, "c"), os.path.join(self.d, "r.html")), 3)
 
 
+class YeniOzellikler(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.girdi = os.path.join(self.tmp.name, "g")
+        self.cikti = os.path.join(self.tmp.name, "c")
+        os.makedirs(self.girdi)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _xlsx(self, ad: str, rows: list[dict], sayfa: str = "Detay"):
+        import pandas as pd
+        yol = os.path.join(self.girdi, ad)
+        with pd.ExcelWriter(yol) as w:
+            pd.DataFrame(rows).to_excel(w, sheet_name=sayfa, index=False)
+
+    def _csv(self, ad: str, rows: list[dict]):
+        import pandas as pd
+        pd.DataFrame(rows).to_csv(os.path.join(self.girdi, ad), index=False)
+
+    def test_cari_ekstre_stopaj_ve_beklenen_bakiye(self):
+        import rapor
+        # Trendyol komisyon detayı + Cari Hesap Ekstresi + Stopaj Bildirimi
+        self._xlsx("SaticiFatura_1.xlsx", [
+            {"Kayıt No": "K1", "İşlem Tipi": "Satış", "Sipariş No": "9001", "Sipariş Tarihi": "05.09.2026 12:00",
+             "İşlem Tarihi": "05.09.2026 12:00", "Ürün Adı": "Tandır", "Komisyon Oranı": 10.0,
+             "Toplam Tutar": 1100.0, "Trendyol Hakediş": 110.0, "Satıcı Hakediş": 990.0,
+             "Uygulama Adı": "TrendyolGo", "Mağaza No'su": "479288", "Mağaza Adı": "Yerinde Tandır"},
+        ], sayfa="Settlements")
+        self._xlsx("Faturalar_1.xlsx", [
+            {"Fatura No": "F1", "Tutar": -110.0, "Fatura Tipi": "Komisyon Faturası", "Fatura Tarihi": "08.09.2026 02:00", "Statü": "Kesildi"},
+            {"Fatura No": "R1", "Tutar": -100.0, "Fatura Tipi": "Reklam Bedeli", "Fatura Tarihi": "05.09.2026 10:00", "Statü": "Kesildi"},
+        ])
+        self._xlsx("Cari_Hesap_Ekstresi_test.xlsx", [
+            {"İşlem Tarihi": "05.09.2026 12:00", "Kalem NO": "KL1", "Fiş Türü": "Satış", "Dekont NO": "-", "Açıklama": "Satış",
+             "Borç": 0.0, "Alacak": 1100.0, "Sipariş No": "9001", "Ödeme Numarası": "-", "Vade Tarihi": "07.09.2026 16:00",
+             "Komisyon Faturası No": "GCF1", "Sipariş Tarihi": "05.09.2026 12:00", "Mağaza No'su": "479288", "Mağaza Adı": "Yerinde Tandır"},
+            {"İşlem Tarihi": "05.09.2026 12:01", "Kalem NO": "KL2", "Fiş Türü": "Komisyon Faturası", "Dekont NO": "-", "Açıklama": "Kom",
+             "Borç": 110.0, "Alacak": 0.0, "Sipariş No": "9001", "Ödeme Numarası": "-", "Vade Tarihi": "07.09.2026 16:00",
+             "Komisyon Faturası No": "GCF1", "Sipariş Tarihi": "05.09.2026 12:00", "Mağaza No'su": "479288", "Mağaza Adı": "Yerinde Tandır"},
+            {"İşlem Tarihi": "05.09.2026 10:00", "Kalem NO": "KL3", "Fiş Türü": "Reklam Bedeli", "Dekont NO": "-", "Açıklama": "Reklam",
+             "Borç": 100.0, "Alacak": 0.0, "Sipariş No": "-", "Ödeme Numarası": "-", "Vade Tarihi": "05.09.2026 10:00",
+             "Komisyon Faturası No": "-", "Sipariş Tarihi": "", "Mağaza No'su": "", "Mağaza Adı": ""},
+            {"İşlem Tarihi": "07.09.2026 02:30", "Kalem NO": "-", "Fiş Türü": "E-ticaret Stopajı", "Dekont NO": "-", "Açıklama": "Stopaj",
+             "Borç": 10.0, "Alacak": 0.0, "Sipariş No": "-", "Ödeme Numarası": "-", "Vade Tarihi": "06.09.2026 23:59",
+             "Komisyon Faturası No": "-", "Sipariş Tarihi": "", "Mağaza No'su": "", "Mağaza Adı": ""},
+            {"İşlem Tarihi": "07.09.2026 02:31", "Kalem NO": "KL4", "Fiş Türü": "Ödeme", "Dekont NO": "-", "Açıklama": "6742062 - OD1",
+             "Borç": 500.0, "Alacak": 0.0, "Sipariş No": "-", "Ödeme Numarası": "OD1", "Vade Tarihi": "07.09.2026 16:00",
+             "Komisyon Faturası No": "-", "Sipariş Tarihi": "", "Mağaza No'su": "", "Mağaza Adı": ""},
+        ])
+        self._xlsx("StopajBildirimi_202609.xlsx", [
+            {"Stopaj Beyan Dönemi": "Eylül 2026", "İşlem Tipi": "Satış", "Sipariş Numarası": "9001", "Kayıt Numarası": "ST1",
+             "Ürün Adı / Açıklama": "Tandır", "Sipariş Tarihi": "05.09.2026 12:00", "Ürün Tutarı (KDV Dahil)": 1100.0,
+             "E-ticaret Stopaj Matrahı (KDV Hariç Ürün Bedeli)": 1000.0, "Düzeltilen Stopaj Tutarı ": 0.0,
+             "Bidirilen Toplam E-ticaret Stopajı Tutarı": 10.0, "Mağaza No'su": "479288"},
+        ], sayfa="Stopaj Bildirimi")
+
+        g = okuma.oku(self.girdi)
+        a = hesap.kur(g, date(2026, 1, 1))
+        self.assertIn("Kıymalı", a.magazalar)
+        self.assertEqual(a.magaza_no["Kıymalı"][hesap.YS], "qic4")
+        od = hesap.odeme_ozeti(a, "Yerinde Tandır")[hesap.TY]
+        self.assertTrue(od["ekstre_var"])
+        self.assertAlmostEqual(od["net_hakedis"], 880.0, places=2)
+        self.assertAlmostEqual(od["odeme"], 500.0, places=2)
+        self.assertAlmostEqual(od["beklenen"], 380.0, places=2)
+        self.assertAlmostEqual(od["stopaj"], 10.0, places=2)
+        self.assertAlmostEqual(od["stopaj_fark"], 0.0, places=2)
+        html = rapor.uret(a, g)
+        self.assertIn("Ödemeler, stopaj ve beklenen hakediş", html)
+        self.assertIn("Kıymalı", html)
+
+    def test_ty_gecmis_siparisler_ve_iade(self):
+        import rapor
+        self._xlsx("SaticiFatura_1.xlsx", [
+            {"Kayıt No": "K1", "İşlem Tipi": "Satış", "Sipariş No": "9001", "Sipariş Tarihi": "05.09.2026 12:00",
+             "İşlem Tarihi": "05.09.2026 12:00", "Ürün Adı": "Pide", "Komisyon Oranı": 10.0,
+             "Toplam Tutar": 300.0, "Trendyol Hakediş": 30.0, "Satıcı Hakediş": 270.0,
+             "Uygulama Adı": "TrendyolGo", "Mağaza No'su": "3046", "Mağaza Adı": "Yerinde Pide"},
+        ], sayfa="Settlements")
+
+        def kalem(no, urun, adet, fiyat, dk, platform="TrendyolGo"):
+            t0 = datetime(2026, 9, 5, 12, 0)
+            return {"Restoran Id": 3046, "Restoran Adı": "Yerinde Pide", "Teslimat Modeli": "Restoran Kuryesi",
+                    "Ödeme Yöntemi": "Online Kredi Kartı", "Platform tipi": platform, "Sipariş Kodu": "00A",
+                    "Sipariş Tarihi": t0, "Kuryeye Teslim Tarihi": t0 + pd.Timedelta(minutes=dk - 2), "Sipariş Numarası": no,
+                    "Ürün Adı": urun, "Sipariş Statüsü": "Teslim Edildi", "Adet": adet, "Birim Fiyatı": fiyat,
+                    "Teslim Tarihi": t0 + pd.Timedelta(minutes=dk)}
+        satirlar = [kalem(9001, "Pide", 2, 100.0, 30), kalem(9001, "Ayran", 1, 100.0, 30), kalem(9002, "Pide", 1, 100.0, 60, "Galaxy")]
+        self._xlsx("Siparisleriniz_eski.xlsx", satirlar, sayfa="Siparisler")
+        self._xlsx("Siparisleriniz_yeni.xlsx", satirlar[:2], sayfa="Siparisler")  # aynı sipariş ikinci dökümde: iki kez sayılmamalı
+        self._csv("TY_iptal_iade.csv", [
+            {"Restoran Id": "3046", "Restoran Adı": "Yerinde Pide", "Platform tipi": "TrendyolGo", "Sipariş Numarası": "9001",
+             "Sipariş Tarihi": "05.09.2026 12:00", "Sipariş Statüsü": "İade Onaylandı", "Sipariş Tutarı": "300.00",
+             "Ödeme Yöntemi": "Online Kredi Kartı", "İade Tutarı": "100.00", "İade Talep Tarihi": "05.09.2026 13:00",
+             "İade Nedeni": "Eksik ürün", "Kusur": "Satıcı kusurlu"},
+            {"Restoran Id": "3046", "Restoran Adı": "Yerinde Pide", "Platform tipi": "TrendyolGo", "Sipariş Numarası": "9003",
+             "Sipariş Tarihi": "06.09.2026 12:00", "Sipariş Statüsü": "İptal Edildi", "Sipariş Tutarı": "250.00",
+             "Ödeme Yöntemi": "Online Kredi Kartı", "İade Tutarı": "", "İade Talep Tarihi": "", "İade Nedeni": "Müşteri iptal etti",
+             "Kusur": ""},
+        ])
+        g = okuma.oku(self.girdi)
+        self.assertTrue(all(k.durum == "okundu" for k in g.kayitlar if k.tur == okuma.TUR_ADLARI["ty_gecmis"]))
+        a = hesap.kur(g, date(2026, 1, 1))
+        s = a.ty_gecmis.set_index("siparis")
+        self.assertEqual(sorted(s.index), ["9001", "9002", "9003"])
+        self.assertAlmostEqual(s.loc["9001", "tutar"], 300.0)
+        self.assertEqual(s.loc["9001", "kalem"], 2)
+        self.assertEqual(s.loc["9001", "durum"], "İade Onaylandı")
+        self.assertAlmostEqual(s.loc["9001", "iade_tutar"], 100.0)
+        self.assertAlmostEqual(s.loc["9002", "toplam_dk"], 60.0)
+        self.assertEqual(s.loc["9003", "kalem"], 0)
+        self.assertEqual(int(a.ty_gecmis_urun[a.ty_gecmis_urun["urun"] == "Pide"]["adet"].sum()), 3)
+        html = rapor.uret(a, g)
+        self.assertIn("6. Trendyol sipariş operasyonu", html)
+        self.assertIn("Galaxy (Uber Eats / GetirYemek kanalı)", html)
+        self.assertIn("İptal ve iadeler (2)", html)
+
+    def test_ys_odeme_cpc_ve_bos_ys2(self):
+        import rapor
+        # Ocak + Kasım YS verisi, 1 ödenmiş + 1 ödenmemiş fatura, 1 faturasız sipariş, CPC raporu ve 3 sütunlu ys2_tandir
+        self._csv("ys1.csv", [
+            {"Restoran Adı": "Yerinde Pide", "Şube No": "pjz7", "Sipariş No": "S1", "Siparişin Alındığı Zaman": "2026-01-03 13:00",
+             "Sipariş ürünleri": "Pide", "Faturalandırılabilir": "Evet", "Ödeme Türü": "Online", "Ara Toplam": "1000.00", "Restoran para iadeleri": "0",
+             "İndirim (İşletme tarafından karşılandı)": "0", "Kupon (İşletme tarafından karşılandı)": "0",
+             "Yemeksepeti tarafından finanse edilen indirim": "0", "Yemeksepeti tarafından finanse edilen kupon": "0",
+             "Komisyon": "100.00", "Vergi ücreti": "29.09", "Reklam ücreti": "0", "Tahmini Kazanç": "870.91",
+             "İşletme tarafından tahsil edilmiş nakit tutar": "0", "Pazarlama ücretlerinin nedenleri": ""},
+            {"Restoran Adı": "Yerinde Pide", "Şube No": "pjz7", "Sipariş No": "S2", "Siparişin Alındığı Zaman": "2026-11-02 13:00",
+             "Sipariş ürünleri": "Pide", "Faturalandırılabilir": "Evet", "Ödeme Türü": "Online", "Ara Toplam": "1000.00", "Restoran para iadeleri": "0",
+             "İndirim (İşletme tarafından karşılandı)": "0", "Kupon (İşletme tarafından karşılandı)": "0",
+             "Yemeksepeti tarafından finanse edilen indirim": "0", "Yemeksepeti tarafından finanse edilen kupon": "0",
+             "Komisyon": "100.00", "Vergi ücreti": "29.09", "Reklam ücreti": "0", "Tahmini Kazanç": "870.91",
+             "İşletme tarafından tahsil edilmiş nakit tutar": "0", "Pazarlama ücretlerinin nedenleri": ""},
+            {"Restoran Adı": "Yerinde Pide", "Şube No": "pjz7", "Sipariş No": "S3", "Siparişin Alındığı Zaman": "2026-11-09 13:00",
+             "Sipariş ürünleri": "Pide", "Faturalandırılabilir": "Evet", "Ödeme Türü": "Online", "Ara Toplam": "500.00", "Restoran para iadeleri": "0",
+             "İndirim (İşletme tarafından karşılandı)": "0", "Kupon (İşletme tarafından karşılandı)": "0",
+             "Yemeksepeti tarafından finanse edilen indirim": "0", "Yemeksepeti tarafından finanse edilen kupon": "0",
+             "Komisyon": "50.00", "Vergi ücreti": "14.55", "Reklam ücreti": "0", "Tahmini Kazanç": "435.45",
+             "İşletme tarafından tahsil edilmiş nakit tutar": "0", "Pazarlama ücretlerinin nedenleri": ""},
+        ])
+        self._csv("ys2_pide.csv", [
+            {"Tarih": "2026-01-03", "Restoran No": "pjz7", "Şube Adı": "Yerinde Pide", "Görüntülenme Sayısı": 100, "Başarılı siparişler": 1},
+            {"Tarih": "2026-11-14", "Restoran No": "pjz7", "Şube Adı": "Yerinde Pide", "Görüntülenme Sayısı": 100, "Başarılı siparişler": 0},
+        ])
+        self._csv("ys2_tandir_bos.csv", [
+            {"Tarih": "2026-11-01", "Restoran No": "ithr", "Şube Adı": "Yerinde Tandır"},
+        ])
+        self._csv("ys5.csv", [
+            {"Fatura No": "YF1", "Başlangıç Tarihi": "2026-01-01", "Bitiş Tarihi": "2026-01-07", "Sipariş Sayısı": "1",
+             "Brüt Satışlar": "1000.00", "Komisyon Bedeli": "-100.00", "Tahsil Edilen Nakit Tutarı": "0",
+             "Toplam Ek Ücretler": "0", "Ek Ücret Nedenleri": "", "Toplam Kazanç": "870.91", "Toplam Ödeme": "870.91"},
+            {"Fatura No": "YF2", "Başlangıç Tarihi": "2026-11-01", "Bitiş Tarihi": "2026-11-07", "Sipariş Sayısı": "1",
+             "Brüt Satışlar": "1000.00", "Komisyon Bedeli": "-100.00", "Tahsil Edilen Nakit Tutarı": "0",
+             "Toplam Ek Ücretler": "-100.00", "Ek Ücret Nedenleri": "Öne Çıkan Reklam Gelirleri (CPC)",
+             "Toplam Kazanç": "750.91", "Toplam Ödeme": "750.91"},
+        ])
+        self._csv("ys_odemeler.csv", [
+            {"Ödeme No": "YP1", "Sözleşme No": "4FQ", "Ödeme Tarihi": "2026-01-10", "Toplam Ödeme": "870.91",
+             "Sipariş Sayısı": "1", "Ekli Faturaların ID'leri": "YF1"},
+        ])
+        self._xlsx("ayrintili_rapor.xlsx", [
+            {"Tarih": "2026-11-02", "Şube Adı": "Yerinde Pide", "Şube ID": "pjz7", "Reklam ürünü": "Premium Position",
+             "Durum": "aktif", "Kampanya ID": "K1", "Menü görüntülenmesi (tıklama)": 10, "Siparişler": 2,
+             "Satış cirosu": 2000.0, "Maliyet": 100.0, "Reklam yatırımının getirisi": 20.0},
+        ], sayfa="Campaign Performance")
+
+        g = okuma.oku(self.girdi)
+        self.assertIn("ys_performans", g.tablolar)
+        self.assertIn("ys_odeme", g.tablolar)
+        self.assertIn("ys_reklam", g.tablolar)
+        a = hesap.kur(g, date(2026, 1, 1))
+        od = hesap.odeme_ozeti(a, "Yerinde Pide")[hesap.YS]
+        self.assertAlmostEqual(od["banka_odenen"], 870.91, places=2)
+        self.assertEqual(od["odenmemis_adet"], 1)
+        self.assertAlmostEqual(od["odenmemis_tutar"], 750.91, places=2)
+        self.assertEqual(od["faturasiz_adet"], 1)
+        self.assertAlmostEqual(od["faturasiz_alacak"], 435.45, places=2)
+        self.assertAlmostEqual(od["beklenen_toplam"], 750.91 + 435.45, places=2)
+        cpc = hesap.ys_cpc_reklam_donem(a, "Yerinde Pide")
+        self.assertAlmostEqual(cpc["roas"].iloc[0], 20.0, places=2)
+        html = rapor.uret(a, g)
+        self.assertIn("Yemeksepeti CPC kampanya performansı", html)
+
+
 if __name__ == "__main__":
     unittest.main()
