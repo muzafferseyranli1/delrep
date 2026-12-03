@@ -388,9 +388,12 @@ def brut_dagilimi(a, m) -> str:
     r["diger_iade"] = r["diger"] + r["iade"]
     kat = [(ad, r[k], renk) for k, ad, renk in DAGILIM]
     satir = [[ad, tl(v), yuzde(oran(v, ana["brut"]))] for ad, v, _ in kat]
-    baslik = f"{_ay_adi(ana['ay'])}: brüt satışın ({tl(ana['brut'])}) dağılımı"
-    return (f'<figure class="kart"><figcaption><b>{e(baslik)}</b><span>İki platform birlikte. Çubuğun tamamı brüt satış '
-            f'(menü fiyatıyla, indirimden önce).</span></figcaption>{yuzde_cubugu(kat)}{lejant([(ad, renk) for ad, _, renk in kat])}'
+    baslik = f"{m} · {_ay_adi(ana['ay'])}: aylık brüt satışın ({tl(ana['brut'])}) dağılımı"
+    g = _ay_metrik(ana)
+    alt = (f"İki platform birlikte, {sayi(ana['gun'])} günün toplamı: {sayi(ana['siparis'])} sipariş; günde ortalama "
+           f"{sayi(g['siparis'], 1)} sipariş ve {tl(g['brut'])} brüt satış. Çubuğun tamamı brüt satış (menü fiyatıyla, indirimden önce).")
+    return (f'<figure class="kart"><figcaption><b>{e(baslik)}</b><span>{e(alt)}</span></figcaption>'
+            f'{yuzde_cubugu(kat)}{lejant([(ad, renk) for ad, _, renk in kat])}'
             + tablo(["Kalem", "Tutar", "Brütün payı"], satir, sag=[1, 2], sinif="dar") + "</figure>")
 
 
