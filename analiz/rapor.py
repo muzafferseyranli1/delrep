@@ -6,6 +6,7 @@ Müşteri yorumları gibi dışarıdan gelen metinler her zaman kaçışlanır.
 from __future__ import annotations
 
 import html
+import json
 import math
 from datetime import date, datetime
 
@@ -1132,6 +1133,106 @@ def bolum_veri(a, g) -> str:
     return "".join(h)
 
 
+# ---------------------------------------------------------------- etkileşimli sekmeler (Özet, Reklam ve kampanya)
+# Bu iki sekmenin grafik ve tabloları tarayıcıda, sayfaya gömülü veriden çizilir; tarih filtresi değişince yeniden hesaplanır.
+
+def _j(x, nd=2):
+    """JSON'a güvenli sayı: NaN/boş → None."""
+    if x is None or x is pd.NaT:
+        return None
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(v) or math.isinf(v):
+        return None
+    return round(v, nd)
+
+
+def _etkilesim_verisi(a) -> tuple[dict, list[str]]:
+    kod = {TY: "ty", YS: "ys"}
+    tur_kod = {"": 0, "tekil": 1, "sürekli": 2}
+    magazalar, sablonlar = [], []
+    for i, m in enumerate(a.magazalar):
+        no = a.magaza_no.get(m, {})
+        kimlik = " · ".join(f"{'Trendyol mağaza no' if p == TY else 'Yemeksepeti şube'} {no[p]}" for p in (TY, YS) if p in no)
+        t = hesap.trend(a, m)
+        if t.empty:
+            magazalar.append({"ad": m, "kimlik": kimlik, "kod_ys": no.get(YS, ""), "d": None})
+            continue
+        donem: dict = {}
+
+        def kayit(b, s, _d=donem):
+            k = (b, s)
+            if k not in _d:
+                _d[k] = {"b": b.isoformat(), "s": s.isoformat(), "g": (s - b).days + 1}
+            return _d[k]
+
+        for r in t.itertuples():
+            kayit(r.bas, r.bit)[kod[r.platform]] = {
+                "sip": int(r.siparis), "brut": _j(r.brut), "kamp": _j(r.kampanya), "kom": _j(r.komisyon), "rek": _j(r.reklam),
+                "dig": _j(r.diger + r.iade), "kal": _j(r.kalan), "rekx": bool(r.reklam_eksik)}
+        for r in hesap.algi_donem(a, m).itertuples():
+            x = kayit(r.bas, r.bit).setdefault(kod[r.platform], {})
+            x.update({"ad": int(r.adet), "pt": _j((r.puan or 0) * r.adet if r.adet else 0), "dus": int(r.dusuk), "yor": int(r.yorum),
+                      "yeni": _j(getattr(r, "yeni", None), 0), "don": _j(getattr(r, "donen", None), 0)})
+        for r in hesap.kampanya_donem(a, m).itertuples():
+            x = kayit(r.bas, r.bit).setdefault(kod[r.platform], {})
+            x.update({"kli": int(r.kampanyali), "kmal": _j(r.maliyet)})
+        for r in hesap.ty_reklam_donem(a, m).itertuples():
+            kayit(r.bas, r.bit)["tyr"] = {"har": _j(r.harcama), "mal": _j(r.maliyet), "gos": _j(r.gosterim, 0), "tik": _j(r.tiklama, 0),
+                                          "sat": _j(r.satis, 0), "ciro": _j(r.ciro), "yeni": _j(r.yeni, 0), "rg": int(r.reklam_gun),
+                                          "tys": _j(r.ty_siparis, 0)}
+        for r in hesap.ys_reklam_donem(a, m).itertuples():
+            kayit(r.bas, r.bit)["ysr"] = {"cpc": _j(r.cpc), "jok": _j(r.joker), "gor": _j(r.goruntulenme, 0), "menu": _j(r.menu, 0),
+                                          "sepet": _j(r.sepet, 0), "sip": _j(r.siparis, 0)}
+        for r in hesap.ys_cpc_reklam_donem(a, m).itertuples():
+            kayit(r.bas, r.bit)["cpc"] = {"akt": _j(r.aktif_gun, 0), "tik": _j(r.tiklama, 0), "sip": _j(r.siparis, 0), "ciro": _j(r.ciro),
+                                          "mal": _j(r.maliyet)}
+        gunler = []
+        gd = hesap.gunluk(a, m)
+        for g_, r in gd.iterrows():
+            gunler.append([g_.isoformat(), int(r.ty_siparis), int(r.ys_siparis), _j(r.ty_kalan, 0), _j(r.ys_kalan, 0),
+                           _j(r.harcama, 0), _j(r.maliyet, 0), tur_kod.get(r.tur, 0)])
+        kamp = []
+        k = hesap.kampanyalar(a, m)
+        for r in k.itertuples():
+            kamp.append({"p": kod[r.platform], "ad": r.ad, "ilk": r.ilk.isoformat(), "son": r.son.isoformat(), "akt": int(r.aktif_gun),
+                         "sip": int(r.siparis), "pay": _j(r.pay, 4), "mal": _j(r.maliyet), "sat": _j(r.satis), "mo": _j(r.maliyet_orani, 4),
+                         "sb": _j(r.siparis_basi), "sk": _j(r.sepet_kamp), "sd": _j(r.sepet_diger), "once": _j(r.once),
+                         "sira": _j(r.sira), "sonra": _j(r.sonra), "pm": _j(r.platform_maliyet)})
+        ana, _, _, _ = ana_ay(a, m)
+        plat = hesap.platformlar(a, m)
+        statik = {"ay": (f"{_ay_adi(ana['ay'])} ayrıntısı (aralıktan bağımsız)", ay_ayrintisi_html(a, m)) if ana is not None else None}
+        if TY in plat:
+            statik["tekil"] = ("Tek günlük reklamlar (tüm aralık)", tekil_reklam_html(a, m))
+            statik["surekli"] = ("Sürekli reklam dönemleri (tüm aralık)", surekli_reklam_html(a, m))
+        anahtarlar = []
+        for ad_, deger in statik.items():
+            if deger and deger[1]:
+                sablonlar.append(f'<template data-statik="{ad_}-{i}" data-baslik="{e(deger[0])}">{deger[1]}</template>')
+                anahtarlar.append(ad_)
+        magazalar.append({"ad": m, "kimlik": kimlik, "kod_ys": no.get(YS, ""), "statik": anahtarlar,
+                          "d": {"donem": [donem[k_] for k_ in sorted(donem)], "gun": gunler, "kamp": kamp}})
+    return {"bas": a.bas.isoformat(), "son": a.son.isoformat(), "magazalar": magazalar}, sablonlar
+
+
+def etkilesim_html(a) -> tuple[list[str], list[str], str]:
+    """Özet ve Reklam-kampanya sekmeleri: (sekme düğmeleri, paneller, gövde sonuna eklenecek veri ve şablonlar)."""
+    veri, sablonlar = _etkilesim_verisi(a)
+    if not any(x["d"] for x in veri["magazalar"]):
+        return [], [], ""
+    js_veri = json.dumps(veri, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    sekmeler = ['<button type="button" data-sekme="ozet" aria-selected="false">Özet</button>',
+                '<button type="button" data-sekme="pazarlama" aria-selected="false">Reklam ve kampanya</button>']
+    paneller = ['<section data-panel="ozet"><h2 class="magaza-basligi">Özet</h2><div class="filtre" data-filtre></div>'
+                '<div data-etk="ozet"></div></section>',
+                '<section data-panel="pazarlama"><h2 class="magaza-basligi">Reklam ve kampanya</h2><div class="filtre" data-filtre></div>'
+                '<div data-etk="pazarlama"></div></section>']
+    son = (f'<script type="application/json" id="etk-veri">{js_veri}</script>{"".join(sablonlar)}<script>{ETK_JS}</script>')
+    return sekmeler, paneller, son
+
+
 # ---------------------------------------------------------------- sayfa
 
 CSS = """
@@ -1221,6 +1322,21 @@ svg .zirve{fill:var(--murekkep);font-size:12px;font-weight:600}
 table.dar{width:auto;min-width:50%}
 table.metinli2 td:first-child{white-space:normal;min-width:180px}
 details.genel-ozet{margin:4px 0 8px}
+.filtre{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end;background:var(--yuzey);border:1px solid var(--cizgi);
+border-radius:10px;padding:10px 12px;margin:8px 0 6px}
+.filtre label{display:flex;flex-direction:column;gap:2px;font-size:12.5px;color:var(--ikincil)}
+.filtre select,.filtre input{font:inherit;font-size:14px;padding:5px 8px;border-radius:8px;border:1px solid var(--cizgi);background:var(--kart);
+color:var(--murekkep)}
+.filtre .hizli{display:flex;flex-wrap:wrap;gap:6px}
+.filtre .hizli button{font:inherit;font-size:13.5px;padding:5px 12px;border-radius:999px;border:1px solid var(--cizgi);background:var(--kart);
+color:var(--murekkep);cursor:pointer}
+.filtre .hizli button[aria-pressed="true"]{background:var(--murekkep);color:var(--page);border-color:var(--murekkep)}
+p.aralik{margin:0 0 4px}
+details.akordiyon{border:1px solid var(--cizgi);border-radius:10px;background:var(--kart);padding:0 12px;margin:10px 0}
+details.akordiyon>summary{padding:10px 0;font-weight:600;color:var(--murekkep);font-size:14.5px}
+details.akordiyon[open]{padding-bottom:8px}
+details.akordiyon[open]>summary{border-bottom:1px solid var(--cizgi);margin-bottom:6px}
+details.akordiyon .tablo-kap{border-radius:8px}
 @media (max-width:420px){.ikilik,.ucluk{grid-template-columns:1fr}}
 @media print{nav.sekmeler{display:none}section[data-panel]{display:block!important}}
 """
@@ -1242,9 +1358,327 @@ document.addEventListener('mousemove',k);document.addEventListener('click',k);
 """
 
 
+ETK_JS = r"""
+(function(){
+var kaynak=document.getElementById('etk-veri');if(!kaynak)return;
+var V=JSON.parse(kaynak.textContent);
+var AY=['Oca','Şub','Mar','Nis','May','Haz','Tem','Ağu','Eyl','Eki','Kas','Ara'];
+var AYU=['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık'];
+var AYY=["Ocak'a","Şubat'a","Mart'a","Nisan'a","Mayıs'a","Haziran'a","Temmuz'a","Ağustos'a","Eylül'e","Ekim'e","Kasım'a","Aralık'a"];
+var PL=[{k:'ty',ad:'Trendyol Go',r:'--s1'},{k:'ys',ad:'Yemeksepeti',r:'--s2'}];
+var M=V.magazalar.map(function(x,i){x.i=i;return x}).filter(function(x){return x.d});
+if(!M.length)return;
+// ------------------------------------------------ biçim
+function ok_(x){return x!=null&&isFinite(x)}
+function nf(x,d){if(!ok_(x))return '—';d=d||0;return Number(x).toLocaleString('tr-TR',{minimumFractionDigits:d,maximumFractionDigits:d})}
+function tl(x,d){var s=nf(x,d);return s==='—'?s:s+' TL'}
+function yz(x,d){return ok_(x)?'%'+nf(x*100,d==null?1:d):'—'}
+function kat(x){return ok_(x)?nf(x,1)+'x':'—'}
+function or(a,b){return b?a/b:NaN}
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function pad(n){return(n<10?'0':'')+n}
+function dt(s){var p=s.split('-');return new Date(+p[0],p[1]-1,+p[2])}
+function iso(D){return D.getFullYear()+'-'+pad(D.getMonth()+1)+'-'+pad(D.getDate())}
+function aySonu(y,m){return new Date(y,m+1,0)}
+function et(b,s){var B=dt(b),S=dt(s);if(B.getMonth()===S.getMonth())return b===s?B.getDate()+' '+AY[B.getMonth()]:B.getDate()+'–'+S.getDate()+' '+AY[B.getMonth()];
+return B.getDate()+' '+AY[B.getMonth()]+' – '+S.getDate()+' '+AY[S.getMonth()]}
+function gunMetni(s){var D=dt(s);return D.getDate()+' '+AY[D.getMonth()]+' '+D.getFullYear()}
+function kisalt(s,n){return s.length>n?s.slice(0,n-1)+'…':s}
+// ------------------------------------------------ durum
+var st={m:M[0].i,bas:V.bas,bit:V.son,grup:'oto'};
+(function(){var en=-1;M.forEach(function(x){var t=0;x.d.donem.forEach(function(p){PL.forEach(function(pl){if(p[pl.k]&&p[pl.k].sip)t+=p[pl.k].sip})});if(t>en){en=t;st.m=x.i}})})();
+try{var kay=JSON.parse(localStorage.getItem('paketrapor-filtre')||'null');
+if(kay){if(M.some(function(x){return x.i===kay.m}))st.m=kay.m;if(kay.bas>=V.bas&&kay.bas<=V.son)st.bas=kay.bas;if(kay.bit>=V.bas&&kay.bit<=V.son)st.bit=kay.bit;
+if(['oto','donem','ay'].indexOf(kay.grup)>=0)st.grup=kay.grup}}catch(e){}
+var acik={};
+function mag(){return V.magazalar[st.m]}
+// ------------------------------------------------ veri yardımcıları
+function sec(d){return d.donem.filter(function(p){return p.b>=st.bas&&p.s<=st.bit})}
+function gunSay(ps){return ps.reduce(function(t,p){return t+p.g},0)}
+function v(p,pl,k){var x=p[pl];return x&&x[k]!=null?x[k]:0}
+function top(ps,pl,k){var t=0;ps.forEach(function(p){if(pl)t+=v(p,pl,k);else PL.forEach(function(q){t+=v(p,q.k,k)})});return t}
+function var_(ps,pl){return ps.some(function(p){return p[pl]&&p[pl].sip!=null})}
+function ek(ps,g,k){var t=0;ps.forEach(function(p){if(p[g]&&p[g][k]!=null)t+=p[g][k]});return t}
+function ekVar(ps,g,k){return ps.some(function(p){return p[g]&&p[g][k]!=null})}
+function topla(ps,pl){var q={g:gunSay(ps),rekx:false};['sip','brut','kamp','kom','rek','dig','kal','ad','pt','dus','yor','kli','kmal','yeni','don'].forEach(function(k){q[k]=top(ps,pl,k)});
+ps.forEach(function(p){PL.forEach(function(x){if((!pl||pl===x.k)&&p[x.k]&&p[x.k].rekx)q.rekx=true})});return q}
+function kovala(ps){var ay=st.grup==='ay'||(st.grup==='oto'&&gunSay(ps)>100);
+if(!ay)return ps.map(function(p){return{et:et(p.b,p.s),ps:[p],b:p.b,s:p.s}});
+var yillar={};ps.forEach(function(p){yillar[p.b.slice(0,4)]=1});var cokYil=Object.keys(yillar).length>1;
+var out=[],son=null;ps.forEach(function(p){var k=p.b.slice(0,7);if(!son||son.k!==k){var D=dt(p.b);son={k:k,et:AY[D.getMonth()]+(cokYil?' '+String(D.getFullYear()).slice(2):''),ps:[],b:p.b,s:p.s};out.push(son)}
+son.ps.push(p);son.s=p.s});return out}
+function aralikMetni(ps){if(!ps.length)return 'seçilen aralıkta tam dönem yok';var g=gunSay(ps);return gunMetni(ps[0].b)+' – '+gunMetni(ps[ps.length-1].s)+' ('+g+' gün)'}
+function onceki(d,ps){if(!ps.length)return[];var g=gunSay(ps),o=d.donem.filter(function(p){return p.s<ps[0].b}),r=[],t=0;
+for(var i=o.length-1;i>=0&&t<g;i--){r.unshift(o[i]);t+=o[i].g}return t>=g*0.8?r:[]}
+function tamAylar(ps){if(!ps.length)return 0;var B=dt(ps[0].b),S=dt(ps[ps.length-1].s);if(B.getDate()!==1||S.getDate()!==aySonu(S.getFullYear(),S.getMonth()).getDate())return 0;
+return (S.getFullYear()-B.getFullYear())*12+S.getMonth()-B.getMonth()+1}
+function sonek(ps,pv){if(!pv.length)return '';var n=tamAylar(ps);if(n===1){var B=dt(pv[0].b);if(tamAylar(pv)===1)return AYY[B.getMonth()]+' göre'}
+return 'önceki '+gunSay(pv)+' güne göre'}
+// ------------------------------------------------ SVG grafikler
+var W=720,H=250,SOL=64,UST=14,ALT=34,DAR=16;
+function guzel(maks){if(!(maks>0))return[1,[0,1]];var us=Math.pow(10,Math.floor(Math.log(maks)/Math.LN10)),adim=us,cs=[1,2,2.5,5,10];
+for(var i=0;i<cs.length;i++){adim=cs[i]*us;if(maks/adim<=5)break}var tepe=Math.ceil(maks/adim-1e-9)*adim,t=[];
+for(var k=0;k<=Math.round(tepe/adim);k++)t.push(k*adim);return[tepe,t]}
+function seyrek(n,adim){var r=[];for(var i=0;i<n;i++)r.push(i===0||i===n-1||(i%adim===0&&n-1-i>=adim/2));return r}
+function iskelet(ets,a0,tepe,ticks,yfmt,w,h,goster){var ph=h-UST-ALT,n=ets.length,gw=(w-SOL-DAR)/Math.max(n,1);
+var o=['<svg viewBox="0 0 '+w+' '+h+'" class="grafik" role="img">'];
+ticks.forEach(function(t){var y=UST+ph*(1-(t-a0)/(tepe-a0));o.push('<line class="'+(t===a0?'taban':'izgara')+'" x1="'+SOL+'" x2="'+(w-DAR)+'" y1="'+y.toFixed(1)+'" y2="'+y.toFixed(1)+'"/>');
+o.push('<text class="eksen" x="'+(SOL-8)+'" y="'+(y+4).toFixed(1)+'" text-anchor="end">'+esc(yfmt(t))+'</text>')});
+var gos=goster||seyrek(n,Math.max(1,Math.ceil(n*62/(w-SOL-DAR))));
+ets.forEach(function(e,i){if(e&&gos[i])o.push('<text class="eksen" x="'+(SOL+gw*(i+.5)).toFixed(1)+'" y="'+(h-12)+'" text-anchor="middle">'+esc(e)+'</text>')});return o}
+function cubukYolu(x,y,w,h){if(h<=0)return '';var r=Math.min(4,w/2,h),a=y+h;if(r<=0)return 'M'+x+','+a+'V'+y+'H'+(x+w)+'V'+a+'Z';
+return 'M'+x.toFixed(1)+','+a.toFixed(1)+'V'+(y+r).toFixed(1)+'Q'+x.toFixed(1)+','+y.toFixed(1)+' '+(x+r).toFixed(1)+','+y.toFixed(1)+'H'+(x+w-r).toFixed(1)+
+'Q'+(x+w).toFixed(1)+','+y.toFixed(1)+' '+(x+w).toFixed(1)+','+(y+r).toFixed(1)+'V'+a.toFixed(1)+'Z'}
+function hepsi(ser){var h=[];ser.forEach(function(s){s.d.forEach(function(x){if(ok_(x))h.push(x)})});return h}
+function cizgi(ets,ser,yfmt,ifmt,opt){opt=opt||{};ifmt=ifmt||yfmt;var w=opt.w||W,h=opt.h||H,hs=hepsi(ser);if(!hs.length)return '';
+var a0=opt.alt||0,g=guzel(Math.max.apply(null,hs)-a0),tepe=a0+g[0],ticks=g[1].map(function(t){return t+a0});
+if(opt.ust&&opt.adim){tepe=opt.ust;ticks=[];for(var q=a0;q<=opt.ust+1e-9;q+=opt.adim)ticks.push(Math.round(q*100)/100)}
+var ph=h-UST-ALT,gw=(w-SOL-DAR)/ets.length,X=function(i){return SOL+gw*(i+.5)},Y=function(x){return UST+ph*(1-(x-a0)/(tepe-a0))};
+var o=iskelet(ets,a0,tepe,ticks,yfmt,w,h,opt.goster);
+ser.forEach(function(s){var parca=[],yol=[];s.d.forEach(function(x,i){if(!ok_(x)){if(parca.length)yol.push(parca);parca=[]}else parca.push(X(i).toFixed(1)+','+Y(x).toFixed(1))});
+if(parca.length)yol.push(parca);yol.forEach(function(p){o.push('<polyline class="cizgi" style="stroke:var('+s.r+')" points="'+p.join(' ')+'"/>')});
+s.d.forEach(function(x,i){if(ok_(x)){o.push('<circle class="nokta" style="fill:var('+s.r+')" cx="'+X(i).toFixed(1)+'" cy="'+Y(x).toFixed(1)+'" r="3.5"/>');
+o.push('<circle class="isabet" cx="'+X(i).toFixed(1)+'" cy="'+Y(x).toFixed(1)+'" r="12" data-t="'+esc(ets[i]+' · '+s.ad+': '+ifmt(x))+'"/>')}})});
+o.push('</svg>');return o.join('')}
+function gruplu(ets,ser,yfmt,ifmt,opt){opt=opt||{};ifmt=ifmt||yfmt;var w=opt.w||W,h=opt.h||H,hs=hepsi(ser);if(!hs.length)return '';
+var g=guzel(Math.max.apply(null,hs)),tepe=g[0],ph=h-UST-ALT,n=ets.length,gw=(w-SOL-DAR)/Math.max(n,1),k=ser.length;
+var genis=Math.min(gw*0.8,k*24),bw=Math.max(1.2,genis/k-(k>1?1:0)),o=iskelet(ets,0,tepe,g[1],yfmt,w,h,opt.goster);
+for(var i=0;i<n;i++){var x0=SOL+gw*(i+.5)-genis/2;ser.forEach(function(s,j){var x=s.d[i];if(!ok_(x)||x<=0)return;var yh=ph*x/tepe;
+o.push('<path class="dilim" style="fill:var('+s.r+')" d="'+cubukYolu(x0+j*genis/k,UST+ph-yh,bw,yh)+'" data-t="'+esc(ets[i]+' · '+s.ad+': '+ifmt(x))+'"/>')})}
+o.push('</svg>');return o.join('')}
+function yigin(ets,kat_,yfmt,opt){opt=opt||{};var w=opt.w||W,h=opt.h||H,n=ets.length;
+var toplam=ets.map(function(_,i){return kat_.reduce(function(t,k){return t+Math.max(0,k.d[i]||0)},0)});
+if(!toplam.some(function(x){return x>0}))return '';var g=guzel(Math.max.apply(null,toplam)),tepe=g[0],ph=h-UST-ALT,gw=(w-SOL-DAR)/Math.max(n,1),bw=Math.min(44,gw*0.62);
+var o=iskelet(ets,0,tepe,g[1],yfmt,w,h,opt.goster);
+for(var i=0;i<n;i++){var x0=SOL+gw*(i+.5)-bw/2,taban=UST+ph,dolu=kat_.filter(function(k){return(k.d[i]||0)>0});
+dolu.forEach(function(k,j){var x=k.d[i],yh=ph*x/tepe,ust=taban-yh,bos=j<dolu.length-1?1.5:0;
+var yol=j===dolu.length-1?cubukYolu(x0,ust,bw,yh):'M'+x0.toFixed(1)+','+taban.toFixed(1)+'V'+(ust+bos).toFixed(1)+'H'+(x0+bw).toFixed(1)+'V'+taban.toFixed(1)+'Z';
+o.push('<path class="dilim" style="fill:var('+k.r+')" d="'+yol+'" data-t="'+esc(ets[i]+' · '+k.ad+': '+yfmt(x)+(toplam[i]?' ('+yz(x/toplam[i],0)+')':''))+'"/>');taban=ust})}
+o.push('</svg>');return o.join('')}
+function tekCubuk(ets,deg,renk,yfmt,ipuc,opt){opt=opt||{};var w=opt.w||W,h=opt.h||H,n=ets.length,hs=deg.filter(ok_);if(!hs.length)return '';
+var g=guzel(Math.max.apply(null,hs)),tepe=g[0],ph=h-UST-ALT,gw=(w-SOL-DAR)/Math.max(n,1),bw=Math.max(1.5,Math.min(60,gw-2)),o=iskelet(ets,0,tepe,g[1],yfmt,w,h,opt.goster);
+var en=-1,ei=-1;deg.forEach(function(x,i){if(ok_(x)&&x>en){en=x;ei=i}});
+deg.forEach(function(x,i){if(!ok_(x)||x<=0)return;var yh=ph*x/tepe,x0=SOL+gw*i+(gw-bw)/2;
+o.push('<path class="dilim" style="fill:var('+renk[i]+')" d="'+cubukYolu(x0,UST+ph-yh,bw,yh)+'" data-t="'+esc(ipuc[i])+'"/>');
+if(opt.zirve&&i===ei)o.push('<text class="zirve" x="'+(x0+bw/2).toFixed(1)+'" y="'+(UST+ph-yh-6).toFixed(1)+'" text-anchor="middle">'+esc(yfmt(x))+'</text>')});
+o.push('</svg>');return o.join('')}
+function yatay(ogeler,fmt){var n=ogeler.length;if(!n)return '';var w=W,sol=250,sag=110,sat=26,h=n*sat+6,mx=Math.max.apply(null,ogeler.map(function(x){return x.v}));
+var o=['<svg viewBox="0 0 '+w+' '+h+'" class="grafik" role="img">'];
+ogeler.forEach(function(it,i){var y=3+i*sat,bw=mx>0?(w-sol-sag)*Math.max(0,it.v)/mx:0;
+o.push('<text class="dogrudan" x="'+(sol-8)+'" y="'+(y+sat/2+4)+'" text-anchor="end">'+esc(kisalt(it.ad,36))+'</text>');
+if(bw>0)o.push('<rect class="dilim" x="'+sol+'" y="'+(y+4)+'" width="'+bw.toFixed(1)+'" height="'+(sat-8)+'" rx="3" style="fill:var('+it.r+')" data-t="'+esc(it.t)+'"/>');
+o.push('<text class="eksen" x="'+(sol+bw+6).toFixed(1)+'" y="'+(y+sat/2+4)+'">'+esc(fmt(it.v))+'</text>')});
+o.push('</svg>');return o.join('')}
+function lejant(ogeler){return '<div class="lejant">'+ogeler.map(function(x){return '<span><i style="background:var('+x.r+')"></i>'+esc(x.ad)+'</span>'}).join('')+'</div>'}
+function fig(baslik,acik_,govde,lej){if(!govde)return '';return '<figure class="kart"><figcaption><b>'+esc(baslik)+'</b>'+(acik_?'<span>'+esc(acik_)+'</span>':'')+'</figcaption>'+(lej||'')+govde+'</figure>'}
+function ham(s){return{h:s}}
+function hucre(c){return c&&c.h!=null?c.h:esc(c==null?'—':c)}
+function tablo(bas,sat,sag){sag=sag||[];var h=['<div class="tablo-kap"><table><thead><tr>'];
+bas.forEach(function(b,i){h.push('<th class="'+(sag.indexOf(i)>=0?'r':'')+'">'+esc(b)+'</th>')});h.push('</tr></thead><tbody>');
+sat.forEach(function(s){var kalin=s.kalin,c=s.c||s;h.push('<tr>'+c.map(function(x,i){var y=hucre(x);return '<td class="'+(sag.indexOf(i)>=0?'r':'')+'">'+(kalin?'<b>'+y+'</b>':y)+'</td>'}).join('')+'</tr>')});
+h.push('</tbody></table></div>');return h.join('')}
+function akordiyon(k,baslik,govde){if(!govde)return '';return '<details class="akordiyon" data-k="'+esc(k)+'"'+(acik[k]?' open':'')+'><summary>'+esc(baslik)+'</summary>'+govde+'</details>'}
+function statik(ad){var mg=mag(),t=document.querySelector('template[data-statik="'+ad+'-'+mg.i+'"]');return t?akordiyon('s-'+ad,t.getAttribute('data-baslik'),t.innerHTML):''}
+function kutu(baslik,deger,alt){return '<div class="kutu"><span class="etiket">'+esc(baslik)+'</span><span class="deger">'+esc(deger)+'</span>'+(alt||'')+'</div>'}
+function okIsareti(f,iyi,metin,son){if(!ok_(f)||!son)return '';if(Math.abs(f)<1e-9)return '<span class="degisim">■ değişmedi '+esc(son)+'</span>';
+var g=(f>0)===(iyi>0);return '<span class="degisim '+(g?'iyi':'kotu')+'">'+(f>0?'▲':'▼')+' '+esc(metin)+' '+esc(son)+'</span>'}
+function notAlt(s){return '<span class="degisim">'+esc(s)+'</span>'}
+function yuzdeFark(n,o,iyi,son){if(!ok_(n)||!ok_(o)||!o)return '';var f=n/o-1;return okIsareti(f,iyi,(f>0?'+':'−')+yz(Math.abs(f)),son)}
+function puanFark(n,o,iyi,son){if(!ok_(n)||!ok_(o))return '';var f=(n-o)*100;return okIsareti(f,iyi,(f>0?'+':'−')+nf(Math.abs(f),1)+' puan',son)}
+function tlFark(n,o,iyi,son){if(!ok_(n)||!ok_(o))return '';var f=n-o;return okIsareti(f,iyi,(f>0?'+':'−')+tl(Math.abs(f)),son)}
+// ------------------------------------------------ filtre
+function hizliAralik(t){var S=dt(V.son),y=S.getFullYear(),m=S.getMonth();if(S.getDate()!==aySonu(y,m).getDate()){m--;if(m<0){m=11;y--}}
+var bit=iso(aySonu(y,m));if(bit>V.son)bit=V.son;var n={ay:1,'3ay':3,'6ay':6}[t];
+if(t==='tum')return[V.bas,V.son];if(t==='yil'){var b=iso(new Date(dt(V.son).getFullYear(),0,1));return[b<V.bas?V.bas:b,V.son]}
+var B=new Date(y,m-n+1,1),b2=iso(B);return[b2<V.bas?V.bas:b2,bit]}
+function filtreHtml(){var h=['<label>Mağaza<select data-f="m">'];
+M.forEach(function(x){h.push('<option value="'+x.i+'"'+(x.i===st.m?' selected':'')+'>'+esc(x.ad)+'</option>')});
+h.push('</select></label><label>Başlangıç<input type="date" data-f="bas" min="'+V.bas+'" max="'+V.son+'" value="'+st.bas+'"></label>');
+h.push('<label>Bitiş<input type="date" data-f="bit" min="'+V.bas+'" max="'+V.son+'" value="'+st.bit+'"></label><span class="hizli">');
+[['ay','Son ay'],['3ay','Son 3 ay'],['6ay','Son 6 ay'],['yil','Yıl başından'],['tum','Tümü']].forEach(function(x){var r=hizliAralik(x[0]);
+h.push('<button type="button" data-h="'+x[0]+'" aria-pressed="'+(r[0]===st.bas&&r[1]===st.bit?'true':'false')+'">'+x[1]+'</button>')});
+h.push('</span><label>Grafiklerde<select data-f="grup">');[['oto','Otomatik'],['donem','Fatura dönemi'],['ay','Ay']].forEach(function(x){
+h.push('<option value="'+x[0]+'"'+(st.grup===x[0]?' selected':'')+'>'+x[1]+'</option>')});h.push('</select></label>');return h.join('')}
+// ------------------------------------------------ Özet sekmesi
+var DAG=[['kal','Restorana kalan','--s1'],['kamp','İndirim ve kupon','--s2'],['kom','Komisyon (KDV dahil)','--s3'],['rek','Reklam','--s4'],['dig','Vergi, iade ve diğer','--s5']];
+var TREND_B=['Dönem','Platform','Sipariş','Sipariş/gün','Brüt satış','Ort. sepet','Kampanya','Komisyon','Reklam','Vergi ve diğer','Restorana kalan','Kalan %'];
+function trendSatir(e_,pad_,q){return[e_,pad_,nf(q.sip),nf(or(q.sip,q.g),1),tl(q.brut),tl(or(q.brut,q.sip)),tl(q.kamp),tl(q.kom),tl(q.rek)+(q.rekx?' *':''),tl(q.dig),tl(q.kal),yz(or(q.kal,q.brut))]}
+function grupTablo(kov,ilk){var sat=[];kov.forEach(function(b){var n=0;PL.forEach(function(pl){if(var_(b.ps,pl.k)){sat.push(trendSatir(b.et,pl.ad,topla(b.ps,pl.k)));n++}});
+if(n>1)sat.push({kalin:true,c:trendSatir(b.et,'Toplam',topla(b.ps,null))})});return tablo([ilk].concat(TREND_B.slice(1)),sat,[2,3,4,5,6,7,8,9,10,11])}
+function aylik(ps){var out=[],son=null;ps.forEach(function(p){var k=p.b.slice(0,7);if(!son||son.k!==k){var D=dt(p.b);son={k:k,et:AYU[D.getMonth()]+' '+D.getFullYear(),ps:[]};out.push(son)}son.ps.push(p)});
+out.forEach(function(x){var B=dt(x.ps[0].b),S=dt(x.ps[x.ps.length-1].s);if(B.getDate()!==1||S.getDate()!==aySonu(S.getFullYear(),S.getMonth()).getDate())x.et+=' ('+et(x.ps[0].b,x.ps[x.ps.length-1].s)+')'});return out}
+function magazaTablosu(){var sat=V.magazalar.map(function(x){if(!x.d)return[x.ad,x.kod_ys?'Yemeksepeti ('+x.kod_ys+')':'—','0','0 TL','0 TL','0 TL','0 TL','0 TL','—'];
+var q=sec(x.d),t=topla(q,null),pl=PL.filter(function(p){return var_(x.d.donem,p.k)}).map(function(p){return p.ad}).join(', ');
+return[x.ad,pl,nf(t.sip),tl(t.brut),tl(t.kamp),tl(t.kom),tl(t.rek),tl(t.kal),yz(or(t.kal,t.brut))]});
+return tablo(['Mağaza','Platform','Sipariş','Brüt satış','İndirim ve kupon','Komisyon','Reklam','Restorana kalan','Kalan %'],sat,[2,3,4,5,6,7,8])}
+function metrik(ps){var t=topla(ps,null);return{sip:or(t.sip,t.g),brut:or(t.brut,t.g),ind:or(t.kamp,t.brut),kom:or(t.kom,t.brut),rek:t.rek,kal:or(t.kal,t.g)}}
+function kpiOzet(d,ps){var pv=onceki(d,ps),n=metrik(ps),o=pv.length?metrik(pv):null,s=sonek(ps,pv),O=o||{};
+return '<div class="kutular alti">'+[kutu('Günlük sipariş',nf(n.sip,1),yuzdeFark(n.sip,O.sip,1,s)),kutu('Günlük brüt satış',tl(n.brut),yuzdeFark(n.brut,O.brut,1,s)),
+kutu('İndirim oranı',yz(n.ind),puanFark(n.ind,O.ind,-1,s)),kutu('Komisyon / brüt',yz(n.kom),puanFark(n.kom,O.kom,-1,s)),
+kutu('Reklam',tl(n.rek),tlFark(n.rek,O.rek,-1,s)),kutu('Günlük restorana kalan',tl(n.kal),yuzdeFark(n.kal,O.kal,1,s))].join('')+'</div>'+
+'<p class="not">İndirim oranı: restoranın karşıladığı indirim ve kuponların brüt satışa oranı. Reklam: aralıktaki reklam bedelinden restorana düşen kısım '+
+'(Trendyol\'un karşıladığı kısım hariç). Restorana kalan: komisyon, indirim, reklam ve vergi kesintilerinden sonra.'+(s?' Karşılaştırma, seçilen aralıktan hemen önceki eşit uzunluktaki dönemlerle yapıldı.':'')+'</p>'}
+function dagilim(mg,ps){var t=topla(ps,null);if(!(t.brut>0))return '';var kat_=DAG.map(function(x){return{ad:x[1],v:t[x[0]],r:x[2]}}),tp=0;kat_.forEach(function(k){tp+=Math.max(0,k.v)});
+var h=['<div class="yuzde-cubuk">'];kat_.forEach(function(k){if(k.v<=0)return;var p=k.v/tp;h.push('<span style="flex:'+p.toFixed(5)+' 1 0;background:var('+k.r+');color:'+(k.r==='--s4'?'#0b0b0b':'#fff')+
+'" data-t="'+esc(k.ad+': '+tl(k.v)+' ('+yz(p)+')')+'">'+(p>=0.05?esc(yz(p,0)):'')+'</span>')});h.push('</div>');
+return fig(mg.ad+' · brüt satışın ('+tl(t.brut)+') dağılımı','İki platform birlikte, '+nf(t.g)+' günün toplamı: '+nf(t.sip)+' sipariş; günde ortalama '+nf(or(t.sip,t.g),1)+
+' sipariş ve '+tl(or(t.brut,t.g))+' brüt satış. Çubuğun tamamı brüt satış (menü fiyatıyla, indirimden önce).',h.join('')+lejant(kat_))}
+function trendBolumu(d,ps){var K=kovala(ps),E=K.map(function(b){return b.et}),h=[],birim=K.length&&K[0].ps.length>1||st.grup==='ay'?'ay':'fatura dönemi';
+h.push('<h3>Eğilim</h3><p class="not">İki platform birlikte, '+birim+' başına günlük ortalama.</p><div class="ucluk">');
+var Q=K.map(function(b){return topla(b.ps,null)});
+h.push(fig('Sipariş / gün','',cizgi(E,[{ad:'Sipariş / gün',d:Q.map(function(q){return or(q.sip,q.g)}),r:'--s1'}],function(x){return nf(x)},function(x){return nf(x,1)},{w:380,h:210})));
+h.push(fig('Restorana kalan / gün','',cizgi(E,[{ad:'Restorana kalan / gün',d:Q.map(function(q){return or(q.kal,q.g)}),r:'--s1'}],function(x){return tl(x)},null,{w:380,h:210})));
+h.push(fig('İndirim oranı','',cizgi(E,[{ad:'İndirim oranı',d:Q.map(function(q){return q.brut?q.kamp/q.brut*100:NaN}),r:'--s1'}],function(x){return '%'+nf(x)},function(x){return '%'+nf(x,1)},{w:380,h:210})));
+h.push('</div>');
+var ser=PL.filter(function(pl){return var_(ps,pl.k)}).map(function(pl){return{ad:pl.ad,r:pl.r,d:K.map(function(b){return var_(b.ps,pl.k)?or(top(b.ps,pl.k,'sip'),gunSay(b.ps)):NaN})}});
+h.push(fig('Platforma göre günlük sipariş',birim+' başına günlük ortalama.',cizgi(E,ser,function(x){return nf(x)},function(x){return nf(x,1)}),lejant(ser)));
+var kat_=DAG.map(function(x){return{ad:x[1],r:x[2],d:Q.map(function(q){return or(q[x[0]],q.g)})}});
+h.push(fig('Günlük brüt satış nereye gidiyor','İki platform birlikte, '+birim+' başına günlük ortalama TL. Çubuğun tamamı brüt satış.',yigin(E,kat_,function(x){return tl(x)}),lejant(kat_)));
+var donemK=ps.map(function(p){return{et:et(p.b,p.s),ps:[p]}});
+h.push(akordiyon('donem','Dönem dönem ('+ps.length+' fatura dönemi)',grupTablo(donemK,'Dönem')));
+h.push(akordiyon('ayay','Ay ay',grupTablo(aylik(ps),'Ay')));
+if(ps.some(function(p){return PL.some(function(pl){return p[pl.k]&&p[pl.k].rekx})}))h.push('<p class="not">* Yemeksepeti fatura özeti olmayan dönemlerde CPC reklam bedeli bilinmiyor.</p>');
+h.push(statik('ay'));return h.join('')}
+function musteriBolumu(ps){var K=kovala(ps),E=K.map(function(b){return b.et}),h=[];var pls=PL.filter(function(pl){return ps.some(function(p){return p[pl.k]&&p[pl.k].ad>0})});
+if(!pls.length)return '<p class="not">Seçilen aralıkta değerlendirme verisi yok.</p>';
+var oz=pls.map(function(pl){var q=topla(ps,pl.k);return pl.ad+': '+nf(q.ad)+' değerlendirme, ortalama '+(q.ad?nf(q.pt/q.ad,2):'—')+', '+nf(q.dus)+' düşük puan, değerlendirme oranı '+yz(or(q.ad,q.sip),0)});
+h.push('<p>'+esc(oz.join('; '))+'.</p>');
+function s(f){return pls.map(function(pl){return{ad:pl.ad,r:pl.r,d:K.map(function(b){var q=topla(b.ps,pl.k);return var_(b.ps,pl.k)?f(q):NaN})}})}
+var puan=s(function(q){return q.ad?q.pt/q.ad:NaN}),mn=Math.min.apply(null,hepsi(puan).concat([5]));
+h.push('<div class="ikilik">');
+h.push(fig('Ortalama puan (5 üzerinden)','',cizgi(E,puan,function(x){return nf(x,1)},function(x){return nf(x,2)},{w:380,h:220,alt:Math.max(0,Math.min(4,Math.floor(mn*2-1)/2)),ust:5,adim:0.5}),lejant(puan)));
+h.push(fig('Değerlendirme sayısı','',gruplu(E,s(function(q){return q.ad}),function(x){return nf(x)},null,{w:380,h:220}),lejant(puan)));
+h.push(fig('Düşük puanlı değerlendirme (3 ve altı)','',gruplu(E,s(function(q){return q.dus}),function(x){return nf(x)},null,{w:380,h:220}),lejant(puan)));
+h.push(fig('Değerlendirme oranı (değerlendirme / sipariş)','',cizgi(E,s(function(q){return q.sip&&q.ad?q.ad/q.sip*100:NaN}),function(x){return '%'+nf(x)},function(x){return '%'+nf(x,1)},{w:380,h:220}),lejant(puan)));
+h.push('</div>');
+var ysv=ps.some(function(p){return p.ys&&(p.ys.yeni||p.ys.don)});
+if(ysv){var yeni=K.map(function(b){return top(b.ps,'ys','yeni')}),don=K.map(function(b){return top(b.ps,'ys','don')});
+var kk=[{ad:'Yeni müşteri siparişi',r:'--s3',d:yeni},{ad:'Dönen müşteri siparişi',r:'--s2',d:don}];
+h.push('<div class="ikilik">'+fig('Yemeksepeti: yeni ve dönen müşteri siparişleri','',yigin(E,kk,function(x){return nf(x)},{w:380,h:220}),lejant(kk))+
+fig('Yemeksepeti: dönen müşteri oranı','',cizgi(E,[{ad:'Dönen oranı',r:'--s2',d:K.map(function(_,i){var t=yeni[i]+don[i];return t?don[i]/t*100:NaN})}],function(x){return '%'+nf(x)},function(x){return '%'+nf(x,1)},{w:380,h:220}))+'</div>')}
+var sat=[];ps.forEach(function(p){pls.forEach(function(pl){if(!p[pl.k]||!p[pl.k].ad)return;var q=p[pl.k];
+sat.push([et(p.b,p.s),pl.ad,nf(q.ad),q.ad?nf(q.pt/q.ad,2):'—',nf(q.dus),nf(q.yor),yz(or(q.ad,q.sip),0)])})});
+h.push(akordiyon('algi','Dönem dönem değerlendirmeler',tablo(['Dönem','Platform','Değerlendirme','Ort. puan','Düşük puan','Yorumlu','Değerlendirme oranı'],sat,[2,3,4,5,6])));
+return h.join('')}
+function kampanyaYuku(ps){var K=kovala(ps),E=K.map(function(b){return b.et}),h=[],pls=PL.filter(function(pl){return var_(ps,pl.k)});
+function s(f){return pls.map(function(pl){return{ad:pl.ad,r:pl.r,d:K.map(function(b){return var_(b.ps,pl.k)?f(topla(b.ps,pl.k)):NaN})}})}
+var oran_=s(function(q){return q.brut?q.kmal/q.brut*100:NaN});var T=K.map(function(b){var q=topla(b.ps,null);return q.brut?q.kmal/q.brut*100:NaN});
+var oranT=oran_.concat([{ad:'İki platform',r:'--s3',d:T}]);
+h.push(fig('Kampanya maliyeti / brüt satış','Restoranın karşıladığı indirim ve kuponların aynı platformdaki brüt satışa oranı.',cizgi(E,oranT,function(x){return '%'+nf(x)},function(x){return '%'+nf(x,1)}),lejant(oranT)));
+h.push('<div class="ikilik">');
+h.push(fig('Kampanya maliyeti (TL)','',gruplu(E,s(function(q){return q.kmal}),function(x){return tl(x)},null,{w:380,h:220}),lejant(oran_)));
+h.push(fig('Kampanyalı sipariş payı','',cizgi(E,s(function(q){return q.sip?q.kli/q.sip*100:NaN}),function(x){return '%'+nf(x)},function(x){return '%'+nf(x,1)},{w:380,h:220}),lejant(oran_)));
+h.push('</div>');
+var sat=[];ps.forEach(function(p){pls.forEach(function(pl){var q=p[pl.k];if(!q||!q.sip)return;sat.push([et(p.b,p.s),pl.ad,nf(q.sip),yz(or(q.kli,q.sip),0),tl(q.kmal),yz(or(q.kmal,q.brut),1)])})});
+h.push(akordiyon('kyuk','Dönem dönem kampanya yükü tablosu',tablo(['Dönem','Platform','Sipariş','Kampanyalı sipariş','Kampanya maliyeti','Maliyet / brüt satış'],sat,[2,3,4,5])));
+return h.join('')}
+function ozetHtml(){var mg=mag(),d=mg.d,ps=sec(d),h=[];
+h.push('<p class="aralik not">Seçilen aralığa tamamen giren fatura dönemleri: <b>'+esc(aralikMetni(ps))+'</b></p>');
+h.push('<h3>Mağazalar</h3>'+magazaTablosu());
+if(!ps.length)return h.join('');
+h.push('<h3 class="ay-basligi">'+esc(mg.ad)+'</h3><p class="alt-baslik">'+esc(mg.kimlik)+'</p>');
+h.push(kpiOzet(d,ps));h.push(dagilim(mg,ps));h.push(trendBolumu(d,ps));
+h.push('<h2>Müşteri</h2>'+musteriBolumu(ps));h.push('<h2>Dönem dönem kampanya yükü</h2>'+kampanyaYuku(ps));return h.join('')}
+// ------------------------------------------------ Reklam ve kampanya sekmesi
+function pazarlamaHtml(){var mg=mag(),d=mg.d,ps=sec(d),h=[];
+h.push('<p class="aralik not">'+esc(mg.ad)+' · seçilen aralığa tamamen giren fatura dönemleri: <b>'+esc(aralikMetni(ps))+'</b></p>');
+if(!ps.length)return h.join('');
+var K=kovala(ps),E=K.map(function(b){return b.et}),birim=K[0].ps.length>1||st.grup==='ay'?'ay':'fatura dönemi';
+var t=topla(ps,null),pv=onceki(d,ps),o=pv.length?topla(pv,null):null,son=sonek(ps,pv);
+var tyHar=ek(ps,'tyr','har'),tyCiro=ek(ps,'tyr','ciro'),tySat=ek(ps,'tyr','sat'),tySip=top(ps,'ty','sip'),ysCpc=ek(ps,'ysr','cpc'),ysJok=ek(ps,'ysr','jok'),ysSip=top(ps,'ys','sip');
+var k=[kutu('Kampanya maliyeti',tl(t.kamp),notAlt('brütün '+yz(or(t.kamp,t.brut)))+(o?puanFark(or(t.kamp,t.brut),or(o.kamp,o.brut),-1,son):'')),
+kutu('Reklam maliyeti',tl(t.rek),notAlt('brütün '+yz(or(t.rek,t.brut),2))+(o?puanFark(or(t.rek,t.brut),or(o.rek,o.brut),-1,son):'')),
+kutu('Kampanya + reklam / brüt',yz(or(t.kamp+t.rek,t.brut)),notAlt('toplam '+tl(t.kamp+t.rek))+(o?puanFark(or(t.kamp+t.rek,t.brut),or(o.kamp+o.rek,o.brut),-1,son):''))];
+if(tyHar>0)k.push(kutu('Trendyol reklam: ciro / harcama',kat(or(tyCiro,tyHar)),notAlt(tl(tyHar)+' harcama, '+tl(tyCiro)+' reklam cirosu')));
+if(tyHar>0)k.push(kutu('Reklamdan gelen Trendyol siparişi',yz(or(tySat,tySip),0),notAlt(nf(tySat)+' / '+nf(tySip)+' sipariş')));
+if(ysCpc>0)k.push(kutu('Yemeksepeti sipariş başına reklam',tl(or(ysCpc+ysJok,ysSip),1),notAlt('CPC '+tl(ysCpc)+(ysJok?' + Joker '+tl(ysJok):''))));
+h.push('<div class="kutular alti">'+k.join('')+'</div>');
+h.push('<p class="not">Kampanya: restoranın karşıladığı indirim ve kuponlar. Reklam: restorana düşen reklam bedeli (Trendyol\'da kesilen Reklam Bedeli, '+
+'Yemeksepeti\'nde CPC + Joker, KDV dahil).</p>');
+var kat_=[{ad:'Trendyol kampanya',r:'--s1',k:'ty',f:'kamp'},{ad:'Yemeksepeti kampanya',r:'--s2',k:'ys',f:'kamp'},{ad:'Trendyol reklam',r:'--s3',k:'ty',f:'rek'},{ad:'Yemeksepeti reklam',r:'--s4',k:'ys',f:'rek'}]
+.filter(function(x){return top(ps,x.k,x.f)>0}).map(function(x){x.d=K.map(function(b){return top(b.ps,x.k,x.f)});return x});
+h.push(fig('Kampanya ve reklam maliyeti',birim+' toplamı, TL.',yigin(E,kat_,function(x){return tl(x)}),lejant(kat_)));
+var Q=K.map(function(b){return topla(b.ps,null)});
+var or_=[{ad:'Kampanya + reklam',r:'--s1',d:Q.map(function(q){return q.brut?(q.kamp+q.rek)/q.brut*100:NaN})},{ad:'Kampanya',r:'--s2',d:Q.map(function(q){return q.brut?q.kamp/q.brut*100:NaN})},
+{ad:'Reklam',r:'--s4',d:Q.map(function(q){return q.brut?q.rek/q.brut*100:NaN})}];
+h.push(fig('Brüt satışa oranı','İki platform birlikte.',cizgi(E,or_,function(x){return '%'+nf(x)},function(x){return '%'+nf(x,1)}),lejant(or_)));
+// reklam etkisi
+h.push('<h2>Reklamların etkisi</h2>');
+if(tyHar>0){h.push('<h3>Trendyol Go</h3><div class="ikilik">');
+var hr=[{ad:'Reklam harcaması',r:'--s1',d:K.map(function(b){return ek(b.ps,'tyr','har')})},{ad:'Restoranın payı',r:'--s4',d:K.map(function(b){return ek(b.ps,'tyr','mal')})}];
+h.push(fig('Reklam harcaması ve restoranın payı','Harcamanın Trendyol\'un karşıladığı kısmı restorana faturalanmaz.',gruplu(E,hr,function(x){return tl(x)},null,{w:380,h:220}),lejant(hr)));
+var rs=[{ad:'Reklamdan gelen',r:'--s4',d:K.map(function(b){return ek(b.ps,'tyr','sat')})},{ad:'Diğer Trendyol siparişi',r:'--s1',d:K.map(function(b){return Math.max(0,top(b.ps,'ty','sip')-ek(b.ps,'tyr','sat'))})}];
+h.push(fig('Trendyol siparişleri: reklamdan gelen ve diğer','Reklamdan satış: reklam raporunun reklama atfettiği siparişler.',yigin(E,rs,function(x){return nf(x)},{w:380,h:220}),lejant(rs)));
+h.push(fig('Reklam cirosu / harcama','Harcanan her 1 TL\'nin getirdiği reklam cirosu.',cizgi(E,[{ad:'Ciro / harcama',r:'--s4',d:K.map(function(b){var x=ek(b.ps,'tyr','har');return x?ek(b.ps,'tyr','ciro')/x:NaN})}],function(x){return nf(x)+'x'},function(x){return nf(x,1)+'x'},{w:380,h:220})));
+h.push(fig('Tıklama oranı','Tıklama / gösterim.',cizgi(E,[{ad:'Tıklama oranı',r:'--s1',d:K.map(function(b){var g=ek(b.ps,'tyr','gos');return g?ek(b.ps,'tyr','tik')/g*100:NaN})}],function(x){return '%'+nf(x,1)},function(x){return '%'+nf(x,2)},{w:380,h:220})));
+h.push('</div>');
+var gl=d.gun.filter(function(g){return g[0]>=ps[0].b&&g[0]<=ps[ps.length-1].s});
+var rk=gl.filter(function(g){return g[5]>0}),rz=gl.filter(function(g){return !(g[5]>0)});
+function ort(a,i){return a.length?a.reduce(function(t,g){return t+(g[i]||0)},0)/a.length:NaN}
+if(rk.length&&rz.length){var et2=['Reklamsız ('+rz.length+' gün)','Reklamlı ('+rk.length+' gün)'],rn=['--s1','--s4'];
+h.push('<div class="ikilik">'+fig('Günlük Trendyol siparişi','Reklamlı ve reklamsız günlerin ortalaması.',tekCubuk(et2,[ort(rz,1),ort(rk,1)],rn,function(x){return nf(x,1)},[et2[0]+': '+nf(ort(rz,1),1)+' sipariş',et2[1]+': '+nf(ort(rk,1),1)+' sipariş'],{w:380,h:220,zirve:true}))+
+fig('Günlük restorana kalan (Trendyol)','Reklam bedeli düşülmeden önce; reklamlı günlerde ortalama harcama '+tl(ort(rk,5))+'.',tekCubuk(et2,[ort(rz,3),ort(rk,3)],rn,function(x){return tl(x)},[et2[0]+': '+tl(ort(rz,3)),et2[1]+': '+tl(ort(rk,3))],{w:380,h:220,zirve:true}))+'</div>'+
+'<p class="not">Aradaki farkın bir kısmı aynı günlerdeki kampanyalardan ve mevsimden gelebilir.</p>')}
+if(gl.length){var TUR=[['Reklamsız gün','--s1'],['Tek günlük reklam','--s2'],['Sürekli reklam günü','--s3']],GN=['Paz','Pzt','Sal','Çar','Per','Cum','Cmt'];
+var ets=gl.map(function(g){var D=dt(g[0]);return D.getDate()+' '+AY[D.getMonth()]}),gos=gl.map(function(g,i){return i===0||dt(g[0]).getDate()===1});
+var turVar={};gl.forEach(function(g){turVar[g[7]]=1});
+h.push(fig('Günlük sipariş ve reklam günleri','İki platformun toplam siparişi; renk o gün Trendyol reklamı olup olmadığını gösterir.',
+tekCubuk(ets,gl.map(function(g){return g[1]+g[2]}),gl.map(function(g){return TUR[g[7]][1]}),function(x){return nf(x)},
+gl.map(function(g){var D=dt(g[0]);return D.getDate()+' '+AY[D.getMonth()]+' '+GN[D.getDay()]+': '+(g[1]+g[2])+' sipariş (Trendyol '+g[1]+', Yemeksepeti '+g[2]+')'+(g[5]>0?' · '+TUR[g[7]][0].toLowerCase()+', '+tl(g[5]):'')}),{goster:gos,zirve:true}),
+lejant(Object.keys(turVar).map(function(x){return{ad:TUR[x][0],r:TUR[x][1]}}))))}
+var sat=[];ps.forEach(function(p){var x=p.tyr;if(!x)return;sat.push([et(p.b,p.s),x.rg+'/'+p.g,tl(x.har),tl(x.mal),nf(x.gos),nf(x.tik),yz(or(x.tik,x.gos),1),nf(x.sat),tl(x.ciro),kat(or(x.ciro,x.har)),nf(x.yeni),nf(x.tys),yz(or(x.sat,x.tys),0)])});
+h.push(akordiyon('tyrek','Trendyol reklam tablosu (dönem dönem)',tablo(['Dönem','Reklamlı gün','Harcama','Restoranın payı','Gösterim','Tıklama','Tıklama oranı','Reklamdan satış','Reklam cirosu','Ciro / harcama','Yeni müşteri','Tüm Trendyol siparişi','Reklamın payı'],sat,[1,2,3,4,5,6,7,8,9,10,11,12])));
+h.push(statik('tekil'));h.push(statik('surekli'))}
+if(ekVar(ps,'ysr','cpc')){h.push('<h3>Yemeksepeti</h3><div class="ikilik">');
+var yk=[{ad:'CPC bedeli',r:'--s2',d:K.map(function(b){return ek(b.ps,'ysr','cpc')})},{ad:'Joker reklam',r:'--s5',d:K.map(function(b){return ek(b.ps,'ysr','jok')})}].filter(function(x){return x.d.some(function(y){return y>0})});
+h.push(fig('Yemeksepeti reklam bedeli','KDV dahil, '+birim+' toplamı.',yigin(E,yk,function(x){return tl(x)},{w:380,h:220}),lejant(yk)));
+h.push(fig('Sipariş başına reklam bedeli','(CPC + Joker) / Yemeksepeti siparişi.',cizgi(E,[{ad:'Sipariş başına',r:'--s2',d:K.map(function(b){var s_=top(b.ps,'ys','sip');return s_?(ek(b.ps,'ysr','cpc')+ek(b.ps,'ysr','jok'))/s_:NaN})}],function(x){return tl(x)},function(x){return tl(x,1)},{w:380,h:220})));
+if(ekVar(ps,'ysr','gor'))h.push(fig('Günlük görüntülenme ve menüye geçiş','',gruplu(E,[{ad:'Görüntülenme / gün',r:'--s1',d:K.map(function(b){var x=b.ps.filter(function(p){return p.ysr&&p.ysr.gor!=null});return x.length?ek(x,'ysr','gor')/gunSay(x):NaN})},
+{ad:'Menü görüntüleme / gün',r:'--s2',d:K.map(function(b){var x=b.ps.filter(function(p){return p.ysr&&p.ysr.menu!=null});return x.length?ek(x,'ysr','menu')/gunSay(x):NaN})}],function(x){return nf(x)},null,{w:380,h:220}),
+lejant([{ad:'Görüntülenme / gün',r:'--s1'},{ad:'Menü görüntüleme / gün',r:'--s2'}])));
+if(ekVar(ps,'cpc','sip')){var cs=[{ad:'Reklamdan gelen',r:'--s4',d:K.map(function(b){return ekVar(b.ps,'cpc','sip')?ek(b.ps,'cpc','sip'):NaN})},
+{ad:'Diğer Yemeksepeti siparişi',r:'--s2',d:K.map(function(b){var x=b.ps.filter(function(p){return p.cpc});return x.length?Math.max(0,top(x,'ys','sip')-ek(x,'cpc','sip')):NaN})}];
+h.push(fig('CPC kampanyası: reklamdan gelen sipariş','CPC kampanya raporunun bulunduğu dönemler.',yigin(E,cs,function(x){return nf(x)},{w:380,h:220}),lejant(cs)))}
+h.push('</div>');
+var sat2=[];ps.forEach(function(p){var x=p.ysr;if(!x)return;sat2.push([et(p.b,p.s),tl(x.cpc),tl(x.jok),nf(or(x.gor,p.g)),nf(or(x.menu,p.g)),yz(or(x.menu,x.gor),1),nf(x.sepet),nf(x.sip),yz(or(x.sip,x.menu),1),tl(or(x.cpc,x.sip),1)])});
+h.push(akordiyon('ysrek','Yemeksepeti reklam tablosu (dönem dönem)',tablo(['Dönem','CPC (KDV dahil)','Joker','Görüntülenme/gün','Menü görüntüleme/gün','Menüye geçiş','Sepete eklenen','Sipariş','Menüden siparişe','Sipariş başına CPC'],sat2,[1,2,3,4,5,6,7,8,9])));
+var sat3=[];ps.forEach(function(p){var x=p.cpc;if(!x)return;sat3.push([et(p.b,p.s),nf(x.akt),nf(x.tik),nf(x.sip),yz(or(x.sip,x.tik),1),tl(x.ciro),tl(x.mal,2),kat(or(x.ciro,x.mal)),tl(or(x.mal,x.tik),2),tl(or(x.mal,x.sip),2)])});
+if(sat3.length)h.push(akordiyon('cpc','Yemeksepeti CPC kampanya performansı',tablo(['Dönem','Aktif gün','Menü tıklama','Reklam siparişi','Dönüşüm','Reklam cirosu','Harcama (KDV hariç)','ROAS','Tıklama başı','Sipariş başı'],sat3,[1,2,3,4,5,6,7,8,9])))}
+// kampanya katkısı
+h.push('<h2>Kampanyaların katkısı</h2>');
+var b0=ps[0].b,s0=ps[ps.length-1].s,kk=d.kamp.filter(function(x){return x.son>=b0&&x.ilk<=s0}).sort(function(a,b){return (b.mal||0)-(a.mal||0)});
+if(!kk.length){h.push('<p class="not">Seçilen aralıkta restoranın karşıladığı kampanya yok.</p>');return h.join('')}
+h.push('<p class="not">Aralıkla kesişen kampanyalar; değerler kampanyanın bütün süresine aittir. Günlük sipariş: o platformdaki bütün siparişlerin '+
+'kampanyadan önce, süresince ve sonra günlük ortalaması (7 günden kısa aralık hesaplanmadı). Aynı dönemde başka kampanya ya da reklam değiştiyse fark yalnız bu kampanyaya ait değildir.</p>');
+var pad2={ty:'Trendyol',ys:'Yemeksepeti'},renk={ty:'--s1',ys:'--s2'},ilk15=kk.filter(function(x){return x.mal>0}).slice(0,15);
+h.push(fig('Kampanya maliyeti (restoranın karşıladığı)','En yüksek '+ilk15.length+' kampanya; renk platformu gösterir.',yatay(ilk15.map(function(x){return{ad:x.ad,v:x.mal,r:renk[x.p],
+t:x.ad+' ('+pad2[x.p]+', '+gunMetni(x.ilk)+' – '+gunMetni(x.son)+'): '+nf(x.sip)+' sipariş, kampanyalı satış '+tl(x.sat)+', maliyet '+tl(x.mal)+' ('+yz(x.mo)+'), sipariş başı '+tl(x.sb)}}),function(x){return tl(x)}),
+lejant(PL.filter(function(pl){return ilk15.some(function(x){return x.p===pl.k})}))));
+var etk=kk.filter(function(x){return ok_(x.once)&&ok_(x.sira)}).slice(0,8);
+if(etk.length){var ad=etk.map(function(x){return kisalt(x.ad,13)}),ser=[{ad:'Önce',r:'--s5',d:etk.map(function(x){return x.once})},{ad:'Süresince',r:'--s3',d:etk.map(function(x){return x.sira})},{ad:'Sonra',r:'--s4',d:etk.map(function(x){return x.sonra})}];
+h.push(fig('Kampanyadan önce, süresince ve sonra günlük sipariş','Maliyeti en yüksek '+etk.length+' kampanya; aynı platformun bütün siparişleri.',gruplu(ad.map(function(x,i){return x}),ser,function(x){return nf(x)},function(x){return nf(x,1)},{goster:ad.map(function(){return true})}),lejant(ser)))}
+var pay=[{ad:'Kampanyalı sipariş payı',r:'--s3',d:etk.map(function(x){return x.pay*100})}];
+var sat4=kk.map(function(x){return[x.ad,pad2[x.p],gunMetni(x.ilk)+' – '+gunMetni(x.son),nf(x.akt),nf(x.sip),yz(x.pay,0),tl(x.sat),x.mal?tl(x.mal):'—',x.mal?yz(x.mo):'—',x.mal?tl(x.sb):'—',tl(x.sk),tl(x.sd),nf(x.once,1),nf(x.sira,1),nf(x.sonra,1)]});
+h.push(akordiyon('kamptab','Kampanya tablosu ('+kk.length+')',tablo(['Kampanya','Platform','Tarih','Aktif gün','Sipariş','Kampanyalı pay','Kampanyalı satış','Maliyet','Maliyet oranı','Sipariş başı','Sepet (kampanyalı)','Sepet (diğer)','Günlük sipariş: önce','sırasında','sonra'],sat4,[3,4,5,6,7,8,9,10,11,12,13,14])));
+var pm=kk.reduce(function(t,x){return t+(x.pm||0)},0);if(pm>0)h.push('<p class="not">Platformun kendi karşıladığı indirim ve kuponlar (restorana maliyeti yok): '+esc(tl(pm))+'.</p>');
+return h.join('')}
+// ------------------------------------------------ çizim
+var oz=document.querySelector('[data-etk="ozet"]'),pz=document.querySelector('[data-etk="pazarlama"]');
+function ciz(){try{localStorage.setItem('paketrapor-filtre',JSON.stringify(st))}catch(e){}
+var f=filtreHtml();[].forEach.call(document.querySelectorAll('[data-filtre]'),function(x){x.innerHTML=f});
+if(oz)oz.innerHTML=ozetHtml();if(pz)pz.innerHTML=pazarlamaHtml()}
+document.addEventListener('change',function(ev){var t=ev.target;if(!t.dataset||!t.dataset.f)return;var k=t.dataset.f;
+if(k==='m')st.m=+t.value;else if(k==='grup')st.grup=t.value;else if(t.value){st[k]=t.value<V.bas?V.bas:t.value>V.son?V.son:t.value;if(st.bas>st.bit){var x=st.bas;st.bas=st.bit;st.bit=x}}ciz()});
+document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-h]');if(!b)return;var r=hizliAralik(b.dataset.h);st.bas=r[0];st.bit=r[1];ciz()});
+document.addEventListener('toggle',function(ev){var t=ev.target;if(t.classList&&t.classList.contains('akordiyon'))acik[t.dataset.k]=t.open},true);
+ciz()})();
+"""
+
+
 def uret(a, g, olusturma: datetime | None = None) -> str:
     olusturma = olusturma or datetime.now()
-    sekmeler, paneller, genel = [], [], []
+    sekmeler, paneller, etk_son = etkilesim_html(a)
+    genel = []
     for i, m in enumerate(a.magazalar):
         sid = f"m{i}"
         t = hesap.trend(a, m)
@@ -1292,4 +1726,4 @@ def uret(a, g, olusturma: datetime | None = None) -> str:
             f"<nav class='sekmeler' aria-label='Mağazalar'>{''.join(sekmeler)}</nav>"
             f"{uyari_listesi(ortak) if ortak else ''}<details class='genel-ozet'><summary>Mağazalar, analiz aralığının tamamı</summary>{ozet}</details>"
             f"{''.join(paneller)}"
-            f"</div><div id='ipucu' hidden></div><script>{JS}</script></body></html>")
+            f"</div><div id='ipucu' hidden></div>{etk_son}<script>{JS}</script></body></html>")
