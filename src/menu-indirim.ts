@@ -68,7 +68,8 @@ export function dogrula(girdi: unknown): MenuIndirimi[] {
 
 export async function oku(dataDir: string): Promise<MenuIndirimi[]> {
   try {
-    const v = JSON.parse(await readFile(dosyaYolu(dataDir), "utf8")) as { indirimler?: unknown };
+    const metin = (await readFile(dosyaYolu(dataDir), "utf8")).replace(/^﻿/, ""); // elle düzenlenen dosyada BOM olabilir
+    const v = JSON.parse(metin) as { indirimler?: unknown };
     return dogrula(v.indirimler ?? []);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];

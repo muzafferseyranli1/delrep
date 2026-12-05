@@ -24,6 +24,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;p
 th{color:var(--soluk);font-weight:600}td.sag,th.sag{text-align:right;white-space:nowrap}
 .rozet{font-size:12px;border:1px solid var(--cizgi);border-radius:999px;padding:1px 8px;color:var(--soluk);white-space:nowrap}
 .satir{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.bosluk{flex:1}
+.gecerli{border-left:4px solid var(--iyi);background:var(--bg);border-radius:6px;padding:8px 12px;margin:6px 0;font-size:15px}
+.gecerli.bekliyor{border-left-color:var(--uyari)}
 </style></head><body><main>
 <h1>Rapor dosyalarını yükle</h1>
 <p class="alt">Trendyol Go ve Yemeksepeti panellerinden indirdiğiniz dosyaları yükleyin (.xlsx, .csv ya da bunları içeren .zip). Dosya adının önemi yok: hangi rapor olduğu içeriğinden anlaşılır. Aynı dosyayı ya da tarihleri çakışan dosyaları yüklemek sorun değil; aynı kayıt için en son yüklenen kullanılır. Yüklemeden sonra rapor yeniden hesaplanır. <a href="/">Raporu aç</a></p>
@@ -42,6 +44,7 @@ th{color:var(--soluk);font-weight:600}td.sag,th.sag{text-align:right;white-space
 
 <div class="kart">
   <strong>Trendyol menü indirimi</strong>
+  <div id="mi_gecerli" aria-live="polite" style="margin:8px 0 4px"></div>
   <p class="alt" style="margin:4px 0 10px">Trendyol'da Ürün › Kategoriler sayfasının üstünden tüm menüye uygulanan indirim, Trendyol raporlarına ayrı satır olarak geçmez: %15 indirimle 85 TL'ye satılan 100 TL'lik ürün raporda 85 TL'lik satış görünür ve panel indirimin tarihçesini tutmaz. İndirimi açtığınızda ya da kapattığınızda burada kaydedin; rapor bu dönemlerdeki Trendyol satışlarını liste fiyatıyla hesaplar, aradaki farkı kampanya maliyeti sayar.</p>
   <table><thead><tr><th>Mağaza</th><th class="sag">Oran</th><th>Başlangıç</th><th>Bitiş</th><th></th></tr></thead><tbody id="mi_liste"></tbody></table>
   <p id="mi_bos" class="alt" hidden style="margin-top:10px">Kayıtlı menü indirimi yok.</p>
@@ -165,6 +168,17 @@ th{color:var(--soluk);font-weight:600}td.sag,th.sag{text-align:right;white-space
       g.appendChild(tr);
     });
     $("mi_bos").hidden=miKayit.length>0;
+    // şu an geçerli olanlar: başlamış ve bitmemiş kayıtlar (mağaza başına)
+    var su=simdi(),gk=$("mi_gecerli");gk.textContent="";
+    var gecerli=miKayit.filter(function(k){return k.bas<=su&&(!k.bit||k.bit>su)});
+    var bekleyen=miKayit.filter(function(k){return k.bas>su});
+    if(!gecerli.length&&!bekleyen.length){var y=document.createElement("div");y.className="rozet";y.textContent="Şu an geçerli menü indirimi yok";gk.appendChild(y)}
+    gecerli.concat(bekleyen).forEach(function(k){
+      var d=document.createElement("div");d.className="gecerli"+(k.bas>su?" bekliyor":"");
+      var b=document.createElement("b");b.textContent=(k.magaza||miAd(k.magaza_no))+": %"+k.oran;
+      d.appendChild(b);d.appendChild(document.createTextNode((k.bas>su?" — başlayacak: ":" — geçerli, başlangıç: ")+zamanYaz(k.bas)+(k.bit?" (bitiş: "+zamanYaz(k.bit)+")":"")));
+      gk.appendChild(d);
+    });
   }
   async function miKaydet(liste,basari){
     if(meşgul)return;meşgul=true;$("mi_ekle").disabled=true;$("analizBtn").disabled=true;
