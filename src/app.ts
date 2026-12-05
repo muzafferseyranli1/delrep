@@ -4,6 +4,7 @@ import path from "node:path";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { AnalizCalistirici } from "./analiz";
 import { AZAMI_DOSYA_BAYT, DosyaHatasi, kaydet, listele, sil } from "./dosyalar";
+import { oku as menuIndirimOku, yaz as menuIndirimYaz } from "./menu-indirim";
 import { YUKLE_CSP, YUKLE_HTML } from "./yukle-sayfasi";
 
 /**
@@ -183,6 +184,25 @@ export function createApp(opts: AppOptions): Express {
     try {
       await sil(faturaDir, req.params.ad);
       res.json({ ok: true });
+    } catch (e) {
+      hata(res, e);
+    }
+  });
+
+  // Trendyol menü indirimi dönemleri (Trendyol raporlarında görünmediği için burada tutulur)
+  app.get("/api/menu-indirimleri", girisGerekli, async (_req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ indirimler: await menuIndirimOku(opts.dataDir) });
+    } catch (e) {
+      hata(res, e);
+    }
+  });
+
+  app.put("/api/menu-indirimleri", girisGerekli, ajax, express.json({ limit: "200kb" }), async (req, res) => {
+    try {
+      const govde = req.body as { indirimler?: unknown } | undefined;
+      res.json({ ok: true, indirimler: await menuIndirimYaz(opts.dataDir, govde?.indirimler) });
     } catch (e) {
       hata(res, e);
     }

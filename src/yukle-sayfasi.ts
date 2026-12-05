@@ -41,6 +41,20 @@ th{color:var(--soluk);font-weight:600}td.sag,th.sag{text-align:right;white-space
 </div>
 
 <div class="kart">
+  <strong>Trendyol menü indirimi</strong>
+  <p class="alt" style="margin:4px 0 10px">Trendyol'da Ürün › Kategoriler sayfasının üstünden tüm menüye uygulanan indirim, Trendyol raporlarına ayrı satır olarak geçmez: %15 indirimle 85 TL'ye satılan 100 TL'lik ürün raporda 85 TL'lik satış görünür ve panel indirimin tarihçesini tutmaz. İndirimi açtığınızda ya da kapattığınızda burada kaydedin; rapor bu dönemlerdeki Trendyol satışlarını liste fiyatıyla hesaplar, aradaki farkı kampanya maliyeti sayar.</p>
+  <table><thead><tr><th>Mağaza</th><th class="sag">Oran</th><th>Başlangıç</th><th>Bitiş</th><th></th></tr></thead><tbody id="mi_liste"></tbody></table>
+  <p id="mi_bos" class="alt" hidden style="margin-top:10px">Kayıtlı menü indirimi yok.</p>
+  <div class="satir" style="margin-top:12px">
+    <label>Mağaza <select id="mi_magaza"><option value="3046">Yerinde Pide (3046)</option><option value="479288">Yerinde Tandır (479288)</option></select></label>
+    <label>Oran % <input id="mi_oran" type="number" min="1" max="99" step="0.5" value="15" style="width:70px"></label>
+    <label>Başlangıç <input id="mi_bas" type="datetime-local"></label>
+    <button id="mi_ekle" class="ana">İndirimi başlat</button>
+  </div>
+  <p id="mi_durum" class="alt" style="margin:8px 0 0"></p>
+</div>
+
+<div class="kart">
   <div class="satir"><strong>Saklanan dosyalar</strong><span id="ozet" class="rozet"></span><span class="bosluk"></span>
     <button id="analizBtn" class="ana">Raporu yeniden hesapla</button></div>
   <p id="analizDurum" class="alt" style="margin:8px 0 0"></p>
@@ -127,6 +141,51 @@ th{color:var(--soluk);font-weight:600}td.sag,th.sag{text-align:right;white-space
   ["dragleave","drop"].forEach(function(o){birak.addEventListener(o,function(e){e.preventDefault();birak.classList.remove("uzerinde")})});
   birak.addEventListener("drop",function(e){yukle(Array.from(e.dataTransfer.files))});
   $("analizBtn").onclick=async function(){if(meşgul)return;meşgul=true;$("analizBtn").disabled=true;await analiz();meşgul=false;$("analizBtn").disabled=false};
-  listele();
+
+  // --- Trendyol menü indirimi
+  var miKayit=[];
+  function simdi(){var d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return d.toISOString().slice(0,16)}
+  function zamanYaz(s){return s?s.replace(/^(\\d{4})-(\\d{2})-(\\d{2})T/,"$3.$2.$1 "):"sürüyor"}
+  function miAd(no){var o=$("mi_magaza").querySelector('option[value="'+no+'"]');return o?o.textContent.replace(/ \\(\\d+\\)$/,""):no}
+  function miDurum(m,s){$("mi_durum").textContent=m;$("mi_durum").className="alt "+(s||"")}
+  async function miListele(){
+    var v=await json(await fetch("/api/menu-indirimleri",{headers:H}));miKayit=v.indirimler||[];
+    var g=$("mi_liste");g.textContent="";
+    miKayit.slice().reverse().forEach(function(k){
+      var tr=document.createElement("tr");
+      var hucre=function(t,sag){var td=document.createElement("td");td.textContent=t;if(sag)td.className="sag";tr.appendChild(td);return td};
+      hucre(k.magaza||miAd(k.magaza_no));hucre("%"+k.oran,true);hucre(zamanYaz(k.bas));hucre(zamanYaz(k.bit));
+      var s=hucre("",true);
+      if(!k.bit){var b=document.createElement("button");b.textContent="Bitir";b.onclick=function(){
+        var z=prompt("İndirimin bittiği zaman (YYYY-AA-GGTSS:DD):",simdi());if(!z)return;
+        miKaydet(miKayit.map(function(x){return x===k?Object.assign({},x,{bit:z.trim()}):x}),"İndirim bitirildi.")};s.appendChild(b)}
+      var sil=document.createElement("button");sil.textContent="Sil";sil.style.marginLeft="6px";sil.onclick=function(){
+        if(!confirm((k.magaza||k.magaza_no)+" %"+k.oran+" kaydı silinsin mi? Rapor bu dönemi indirimsiz hesaplar."))return;
+        miKaydet(miKayit.filter(function(x){return x!==k}),"Kayıt silindi.")};s.appendChild(sil);
+      g.appendChild(tr);
+    });
+    $("mi_bos").hidden=miKayit.length>0;
+  }
+  async function miKaydet(liste,basari){
+    if(meşgul)return;meşgul=true;$("mi_ekle").disabled=true;$("analizBtn").disabled=true;
+    try{
+      var r=await fetch("/api/menu-indirimleri",{method:"PUT",headers:Object.assign({"Content-Type":"application/json"},H),body:JSON.stringify({indirimler:liste})});
+      var v=await json(r);
+      if(!r.ok){miDurum(v.error||"Kaydedilemedi.","kotu")}
+      else{miDurum(basari,"iyi");await miListele();await analiz()}
+    }catch(e){miDurum("Bağlantı hatası.","kotu")}
+    meşgul=false;$("mi_ekle").disabled=false;$("analizBtn").disabled=false;
+  }
+  $("mi_bas").value=simdi();
+  $("mi_ekle").onclick=function(){
+    var no=$("mi_magaza").value,oran=Number($("mi_oran").value),bas=$("mi_bas").value;
+    if(!(oran>0&&oran<100)){miDurum("Oran 0 ile 100 arasında olmalı.","kotu");return}
+    if(!bas){miDurum("Başlangıç zamanını girin.","kotu");return}
+    // aynı mağazada süren indirim varsa yenisinin başladığı anda biter (oran değişikliği)
+    var liste=miKayit.map(function(x){return x.magaza_no===no&&!x.bit&&x.bas<bas?Object.assign({},x,{bit:bas}):x});
+    liste.push({platform:"Trendyol Go",magaza_no:no,magaza:miAd(no),oran:oran,bas:bas,bit:null});
+    miKaydet(liste,miAd(no)+" için %"+oran+" menü indirimi kaydedildi.");
+  };
+  listele();miListele();
 })();
 </script></main></body></html>`;
