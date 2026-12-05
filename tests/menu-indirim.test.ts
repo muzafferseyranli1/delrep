@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { createApp } from "../src/app";
-import { dogrula, dosyaYolu } from "../src/menu-indirim";
+import { writeFile } from "node:fs/promises";
+import { dogrula, dosyaYolu, oku } from "../src/menu-indirim";
 
 const SIFRE = "guclu-sifre-123";
 const giris = `Basic ${Buffer.from(`admin:${SIFRE}`).toString("base64")}`;
@@ -25,6 +26,17 @@ test("doğrulama: geçerli kayıt sıralanır, hatalılar reddedilir", () => {
   // süren dönem varken aynı mağazaya ikinci dönem çakışır; farklı mağaza çakışmaz
   assert.throws(() => dogrula([kayit(), kayit({ bas: "2026-12-06T00:00" })]), /çakışıyor/);
   assert.equal(dogrula([kayit(), kayit({ magaza_no: "479288", magaza: "Yerinde Tandır" })]).length, 2);
+});
+
+test("okuma: BOM'lu dosya da okunur, dosya yoksa boş liste", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "delrep-bom-"));
+  try {
+    assert.deepEqual(await oku(dir), []);
+    await writeFile(dosyaYolu(dir), "﻿" + JSON.stringify({ indirimler: [kayit()] }), "utf8");
+    assert.equal((await oku(dir))[0].oran, 15);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("uçlar: şifre ve özel başlık ister, kaydeder ve okur", async () => {
