@@ -101,6 +101,62 @@ def _mod(seri: pd.Series):
     return s.mode().iloc[0] if len(s) else np.nan
 
 
+# ---------------------------------------------------------------- Trendyol menü indirimi
+# Trendyol'da "Tüm Ürünlerde %X İndirim" (Ürün › Kategoriler) ürün fiyatını düşürür: raporlara ve Excel dökümlerine
+# indirimli fiyat satış fiyatı olarak girer, ayrı indirim satırı yoktur; panel de tarihçe tutmaz (yalnız güncel ve bir
+# önceki oran). Bu yüzden indirim dönemleri uygulamada kaydedilir (menu-indirimleri.json) ve bu dönemlerdeki satış
+# satırları liste fiyatına çevrilir: 85 TL'lik satır %15 indirimle 100 TL'lik ürün sayılır, 15 TL'si kampanya maliyetidir.
+
+MENU_INDIRIM_DOSYASI = "menu-indirimleri.json"
+
+
+def menu_indirimlerini_oku(yol: str | None) -> list[dict]:
+    """menu-indirimleri.json → [{magaza_no, oran, bas, bit}] (yalnız Trendyol). Dosya yoksa boş liste."""
+    import json
+    import os
+    if not yol or not os.path.exists(yol):
+        return []
+    with open(yol, encoding="utf-8") as f:
+        v = json.load(f)
+    out = []
+    for k in v.get("indirimler", []):
+        if k.get("platform", TY) != TY:
+            continue
+        oran = float(k.get("oran") or 0)
+        if not 0 < oran < 100 or not k.get("bas"):
+            continue
+        out.append({"magaza_no": str(k.get("magaza_no", "")).strip(), "oran": oran,
+                    "bas": pd.Timestamp(k["bas"]), "bit": pd.Timestamp(k["bit"]) if k.get("bit") else None})
+    return out
+
+
+def menu_orani(magaza_no: pd.Series, zaman: pd.Series, indirimler: list[dict]) -> pd.Series:
+    """Her satır için siparişin verildiği anda geçerli menü indirimi oranı (yüzde; yoksa 0)."""
+    r = pd.Series(0.0, index=zaman.index)
+    for d in indirimler:
+        m = (magaza_no.astype(str).str.strip() == d["magaza_no"]) & (zaman >= d["bas"])
+        if d["bit"] is not None:
+            m &= zaman < d["bit"]
+        r[m.fillna(False)] = d["oran"]
+    return r
+
+
+def _ceyrek_kati(x: pd.Series) -> pd.Series:
+    return ((x * 4).round() / 4 - x).abs() <= 0.015
+
+
+def liste_fiyati(tutar: pd.Series, oran: pd.Series) -> pd.Series:
+    """İndirimli tutardan liste fiyatı. Menü fiyatları 0,25 TL katıdır (1,5 porsiyon = 1,5 × fiyat), bu yüzden sonuç en
+    yakın 0,25 katına oturtulur. Tutarın kendisi 0,25 katı olup liste fiyatı olamıyorsa satır indirimsiz sayılır
+    (indirime girmeyen özel menüler)."""
+    tutar, oran = tutar.astype(float), oran.astype(float)
+    ham = tutar / (1 - oran / 100)
+    ceyrek = (ham * 4).round() / 4
+    liste = np.where((ham - ceyrek).abs() <= 0.03, ceyrek, ham.round(2))
+    indirimsiz = (oran <= 0) | (_ceyrek_kati(tutar) & ~_ceyrek_kati(ham))
+    return pd.Series(np.where(indirimsiz, tutar, liste), index=tutar.index)
+
+
 # ---------------------------------------------------------------- model
 
 @dataclass
@@ -139,6 +195,7 @@ class Analiz:
     ty_gecmis: pd.DataFrame = field(default_factory=pd.DataFrame)  # sipariş düzeyi: teslim süreleri, platform, ödeme, iade
     ty_gecmis_urun: pd.DataFrame = field(default_factory=pd.DataFrame)
     platform_aralik: dict = field(default_factory=dict)  # (magaza, platform) -> (ilk_gun, son_gun)
+    menu_indirimleri: list = field(default_factory=list)  # Trendyol menü indirimi dönemleri (menu_indirimlerini_oku)
 
 
 BOS = pd.DataFrame()
@@ -214,16 +271,26 @@ def _ty_satir_sapmalari(s: pd.DataFrame) -> pd.DataFrame:
     return s[(s["fark"].abs() > 0.02) | (s["oran"] != s["baskin_oran"])]
 
 
+def _menu_indirimi_uygula(s: pd.DataFrame, indirimler: list[dict]) -> pd.DataFrame:
+    """Satış satırlarına menu_oran, liste (liste fiyatı) ve menu_ind (liste − tutar) ekler."""
+    satis = s["tip"] == "Satış"
+    oran = menu_orani(s["magaza_no"], s["zaman"], indirimler).where(satis, 0.0)
+    liste = liste_fiyati(s["tutar"], oran)
+    return s.assign(menu_oran=oran.where(liste != s["tutar"], 0.0), liste=liste, menu_ind=(liste - s["tutar"]).round(2))
+
+
 def _ty_siparisler(s: pd.DataFrame):
     if s.empty:
         return BOS, BOS
     s = _en_yeni(s, ["tur", "kayit"])
+    if "menu_ind" not in s:
+        s = s.assign(menu_oran=0.0, liste=s["tutar"], menu_ind=0.0)
     indirim_tipi = s["tip"].isin(["İndirim", "Kupon"])
     iade_tipi = s["tip"].isin(["İade", "Kısmi İade"])
     s = s.assign(
-        brut=np.where(s["tip"] == "Satış", s["tutar"], 0.0),
+        brut=np.where(s["tip"] == "Satış", s["liste"], 0.0),
         iade=np.where(iade_tipi, -s["tutar"], 0.0),
-        kampanya_tl=np.where(indirim_tipi, -s["tutar"], 0.0) - s["s_ind"] - s["s_kup"],
+        kampanya_tl=np.where(indirim_tipi, -s["tutar"], 0.0) - s["s_ind"] - s["s_kup"] + s["menu_ind"],
         bilinmeyen=np.where(~(indirim_tipi | iade_tipi | (s["tip"] == "Satış")), s["tutar"], 0.0),
     )
     o = s.groupby(["magaza", "siparis"]).agg(
@@ -238,7 +305,9 @@ def _ty_siparisler(s: pd.DataFrame):
     k1 = s[indirim_tipi].assign(kampanya=lambda x: x["urun"].map(ty_kampanya_adi), maliyet=lambda x: -x["tutar"])
     k2 = s[s["s_ind"] != 0].assign(kampanya="Kapıda ödeme indirimi (adı yok)", maliyet=lambda x: -x["s_ind"])
     k3 = s[s["s_kup"] != 0].assign(kampanya="Kapıda ödeme kuponu (adı yok)", maliyet=lambda x: -x["s_kup"])
-    k = pd.concat([k1, k2, k3])
+    k4 = s[s["menu_ind"] > 0].assign(kampanya=lambda x: x["menu_oran"].map(lambda r: f"Menü indirimi %{r:g} (tüm ürünlerde)"),
+                                     maliyet=lambda x: x["menu_ind"])
+    k = pd.concat([k1, k2, k3, k4])
     if len(k):
         k = k.groupby(["magaza", "siparis", "kampanya"], as_index=False)["maliyet"].sum()
         k["platform"], k["platform_maliyet"] = TY, 0.0
@@ -640,7 +709,7 @@ GECMIS_SUTUNLAR = ["magaza_no", "magaza", "siparis", "platform", "odeme", "zaman
                    "kalem", "durum", "iade_tutar", "iade_neden", "kusur", "_zaman"]
 
 
-def _ty_gecmis(g: Girdi, magaza_adlari: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _ty_gecmis(g: Girdi, magaza_adlari: dict, indirimler: list | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Trendyol 'Geçmiş Siparişler' dökümü: (sipariş düzeyi, ürün kalemi düzeyi).
 
     Excel dökümü ürün başına bir satırdır ve sipariş tutarı içermez: tutar = Σ adet × birim fiyat.
@@ -676,6 +745,8 @@ def _ty_gecmis(g: Girdi, magaza_adlari: dict) -> tuple[pd.DataFrame, pd.DataFram
     t = t[t["siparis"] != ""]
     kalem_mi = t["urun"] != ""
     k = t[kalem_mi].copy()
+    if indirimler and not k.empty:  # Excel'deki birim fiyat menü indirimi düşülmüş fiyattır: liste fiyatına çevrilir
+        k["fiyat"] = liste_fiyati(k["fiyat"], menu_orani(k["magaza_no"], pd.to_datetime(k["zaman"], errors="coerce"), indirimler))
     k["ciro"] = k["adet"] * k["fiyat"]
     # aynı sipariş farklı dökümlerde tekrar edebilir: her siparişin kalemleri en yeni dosyadan alınır
     if not k.empty:
@@ -716,11 +787,38 @@ def _ty_gecmis(g: Girdi, magaza_adlari: dict) -> tuple[pd.DataFrame, pd.DataFram
 
 # ---------------------------------------------------------------- ana kurulum
 
-def kur(g: Girdi, baslangic: date) -> Analiz:
+def _menu_indirimi_notlari(a: Analiz, ty_s: pd.DataFrame) -> None:
+    """Kayıtlı her menü indirimi dönemi için rapora bilgi notu: kaç satış satırı liste fiyatına çevrildi."""
+    ad = {no: m for m, d in a.magaza_no.items() for p, no in d.items() if p == TY}
+    for d in a.menu_indirimleri:
+        m = ad.get(d["magaza_no"]) or TY_MAGAZA_ADLARI.get(d["magaza_no"], d["magaza_no"])
+        sure = f"{d['bas']:%d.%m.%Y %H:%M} – " + (f"{d['bit']:%d.%m.%Y %H:%M}" if d["bit"] is not None else "sürüyor")
+        if ty_s.empty:
+            x = ty_s
+        else:
+            x = _en_yeni(ty_s, ["tur", "kayit"])
+            x = x[(x["tip"] == "Satış") & (menu_orani(x["magaza_no"], x["zaman"], [d]) > 0)]
+        if x.empty:
+            a.uyarilar.append(Uyari(m, "bilgi", f"Trendyol menü indirimi %{d['oran']:g} ({sure}) kayıtlı; bu döneme ait "
+                                                f"Trendyol satış satırı henüz yüklenmedi."))
+            continue
+        cevrilen = x[x["menu_ind"] > 0]
+        metin = (f"Trendyol menü indirimi %{d['oran']:g} ({sure}): Trendyol bu indirimi raporlarına ayrı satır olarak "
+                 f"yazmıyor; {len(cevrilen)} satış satırı liste fiyatına çevrildi, {_tl(cevrilen['menu_ind'].sum())} indirim "
+                 f"kampanya maliyetine eklendi.")
+        if len(x) > len(cevrilen):
+            metin += f" {len(x) - len(cevrilen)} satır fiyatı indirimsiz göründüğü için olduğu gibi bırakıldı."
+        a.uyarilar.append(Uyari(m, "bilgi", metin))
+
+
+def kur(g: Girdi, baslangic: date, menu_indirimleri: list | None = None) -> Analiz:
     uyarilar: list[Uyari] = []
+    menu_indirimleri = menu_indirimleri or []
     ty_s = _ty_satirlar(g)
     ty_dosya = _ty_dosya_ozeti(ty_s)
     ty_sapma = _ty_satir_sapmalari(ty_s)
+    if not ty_s.empty:
+        ty_s = _menu_indirimi_uygula(ty_s, menu_indirimleri)
     ty_o, ty_k = _ty_siparisler(ty_s)
     ys_o, ys_k, _ = _ys_siparisler(g)
 
@@ -748,7 +846,7 @@ def kur(g: Girdi, baslangic: date) -> Analiz:
             if pd.notna(no) and str(no).strip().lower() not in ("", "nan") and ad:
                 magaza_adlari.setdefault(str(no).strip(), ad)
     ty_st = _ty_stopaj(g, magaza_adlari)
-    ty_gec, ty_gec_urun = _ty_gecmis(g, magaza_adlari)
+    ty_gec, ty_gec_urun = _ty_gecmis(g, magaza_adlari, menu_indirimleri)
     ys_f = _ys_fatura(g, ys_o)
     ys_od = _ys_odeme(g, ys_f)
     ys_rk = _ys_reklam(g, ys_adlar)
@@ -874,7 +972,7 @@ def kur(g: Girdi, baslangic: date) -> Analiz:
         u = _en_yeni(ty_s, ["tur", "kayit"])
         u = u[u["tip"] == "Satış"]
         urunler.append(pd.DataFrame({"platform": TY, "magaza": u["magaza"], "gun": u["zaman"].dt.date,
-                                     "urun": u["urun"].map(_tirnak), "adet": 1.0, "ciro": u["tutar"]}))
+                                     "urun": u["urun"].map(_tirnak), "adet": 1.0, "ciro": u["liste"]}))
     yu = g.tablolar.get("ys_urun")
     if yu is not None:
         # Aynı gün aynı ürün farklı fiyatlarla birden çok satır olabilir; satır anahtarı yok. Bu yüzden her mağaza-gün
@@ -892,8 +990,9 @@ def kur(g: Girdi, baslangic: date) -> Analiz:
                ty_deg=ty_d, ys_fatura=ys_f, ys_sapma=ys_sapma, ys_perf=ys_p, ys_deg=ys_d,
                kapsam={"uclar": uclar, "ty_satir": len(ty_s)}, uyarilar=uyarilar, urun=urun, magaza_no=numaralar,
                ty_ekstre=ty_ek, ty_stopaj=ty_st, ys_odeme=ys_od, ys_reklam=ys_rk, ty_gecmis=ty_gec, ty_gecmis_urun=ty_gec_urun,
-               platform_aralik=platform_aralik)
+               platform_aralik=platform_aralik, menu_indirimleri=menu_indirimleri)
     _uyarilari_topla(a)
+    _menu_indirimi_notlari(a, ty_s)
     return a
 
 

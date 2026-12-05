@@ -128,6 +128,42 @@ class UctanUca(unittest.TestCase):
         with open(rapor_yolu, encoding="utf-8") as f:
             return kod, ozet, f.read()
 
+    def test_menu_indirimi(self):
+        ornek_veri(self.girdi)
+        # 06.10'da %15 menü indirimiyle 100 TL'lik ürün 85 TL'ye satılmış; Trendyol bunu 85 TL'lik satış olarak raporlar
+        pd.DataFrame([ty_satir(20, "Satış", "C1", "06.10.2026 13:00", "Kaşarlı Pide", 85.0, 11.73, 73.27)]).to_excel(
+            os.path.join(self.girdi, "prod_2026_1_SaticiFatura_2_08.10.2026-01.00.xlsx"), index=False, sheet_name="Settlements")
+        g = okuma.oku(self.girdi)
+        menu = [{"magaza_no": "1", "oran": 15.0, "bas": pd.Timestamp("2026-10-05 00:00"), "bit": None}]
+        t0 = hesap.trend(hesap.kur(g, date(2026, 10, 1)), "Deneme Pide").set_index("platform").loc[hesap.TY]
+        a = hesap.kur(g, date(2026, 10, 1), menu)
+        t1 = hesap.trend(a, "Deneme Pide").set_index("platform").loc[hesap.TY]
+        self.assertAlmostEqual(t1["brut"] - t0["brut"], 15.0)  # 85 → 100 liste fiyatı
+        self.assertAlmostEqual(t1["kampanya"] - t0["kampanya"], 15.0)
+        for c in ("komisyon", "kalan", "net"):  # restorana kalan ve komisyon değişmez
+            self.assertAlmostEqual(t1[c], t0[c])
+        k = a.kampanya
+        self.assertAlmostEqual(k[k["kampanya"] == "Menü indirimi %15 (tüm ürünlerde)"]["maliyet"].sum(), 15.0)
+        # 05.10'daki 200 TL'lik satış liste fiyatı olamayacağı için (200/0,85) indirimsiz sayılır
+        self.assertEqual(len(k[(k["siparis"] == "B1") & k["kampanya"].str.startswith("Menü")]), 0)
+        u = a.urun[a.urun["platform"] == hesap.TY]
+        self.assertAlmostEqual(u["ciro"].sum(), 700.0)  # 100 + 200 + 300 + 100
+        bilgi = [x.metin for x in a.uyarilar if "menü indirimi" in x.metin]
+        self.assertEqual(len(bilgi), 1)
+        self.assertIn("1 satış satırı liste fiyatına çevrildi", bilgi[0])
+        self.assertIn("1 satır fiyatı indirimsiz", bilgi[0])
+        # calistir.py kayıtları fatura klasörünün üst klasöründen okur
+        with open(os.path.join(self.d, hesap.MENU_INDIRIM_DOSYASI), "w", encoding="utf-8") as f:
+            json.dump({"indirimler": [{"platform": "Trendyol Go", "magaza_no": "1", "oran": 15, "bas": "2026-10-05T00:00", "bit": None}]}, f)
+        kod, ozet, _ = self.calistir()
+        self.assertEqual(kod, 0)
+        self.assertTrue(any("menü indirimi %15" in u["metin"] for u in ozet["uyarilar"]))
+
+    def test_liste_fiyati(self):
+        s = hesap.liste_fiyati(pd.Series([85.0, 649.83, 200.0, 50.0, 688.5, 974.74, 266.48]),
+                               pd.Series([15.0, 15.0, 15.0, 0.0, 15.0, 15.0, 5.0]))
+        self.assertEqual(s.tolist(), [100.0, 764.5, 200.0, 50.0, 810.0, 1146.75, 280.5])  # 1146,75: 1,5 porsiyon
+
     def test_toplamlar_ve_kontroller(self):
         ornek_veri(self.girdi)
         # birebir kopya bir kez sayılmalı

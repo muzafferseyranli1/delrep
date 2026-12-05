@@ -4,7 +4,8 @@ Paket servis analizini çalıştırır ve tek dosyalık HTML rapor yazar.
 Kullanım: python3 calistir.py <girdi_klasoru> <cikti_klasoru> <rapor_html_yolu>
 
 Girdi klasörü (alt klasörler ve zip arşivleri dahil) taranır; Trendyol Go ve Yemeksepeti raporları
-dosya adından değil içeriğinden tanınır. Analizin başlangıç günü ANALIZ_BASLANGIC ortam değişkeniyle
+dosya adından değil içeriğinden tanınır. Girdi klasörünün üst klasöründeki menu-indirimleri.json (varsa)
+Trendyol menü indirimi dönemlerini verir. Analizin başlangıç günü ANALIZ_BASLANGIC ortam değişkeniyle
 (YYYY-AA-GG) değiştirilebilir.
 
 Çıkış kodları: 0 başarılı, 3 analiz edilecek veri yok, 1 hata (son satır stderr'e yazılır).
@@ -35,8 +36,10 @@ def main(girdi: str, cikti: str, rapor_yolu: str) -> int:
     if not any(t in g.tablolar for t in ("ty_online", "ty_kapida", "ys_siparis")):
         print("Analiz edilecek sipariş verisi yok (Trendyol komisyon fatura detayı ya da Yemeksepeti sipariş listesi gerekli).")
         return 3
+    # Trendyol menü indirimi kayıtları veri klasöründe, fatura klasörünün yanında durur
+    menu = hesap.menu_indirimlerini_oku(os.path.join(os.path.dirname(os.path.abspath(girdi)), hesap.MENU_INDIRIM_DOSYASI))
     try:
-        a = hesap.kur(g, baslangic())
+        a = hesap.kur(g, baslangic(), menu)
     except SystemExit as e:
         if e.code == 3:
             print("Verinin kapsadığı tam bir fatura dönemi yok.")
