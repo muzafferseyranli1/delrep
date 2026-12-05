@@ -288,7 +288,7 @@ def grafik_kutu(baslik, aciklama, govde, lej="") -> str:
 
 # ---------------------------------------------------------------- bölümler
 
-PLATFORM_RENK = {TY: "--s1", YS: "--s2"}
+PLATFORM_RENK = {TY: "--ty", YS: "--ys"}  # marka renkleri: Trendyol Go yeşil, Yemeksepeti fuşya
 AY_YONELME = ["Ocak'a", "Şubat'a", "Mart'a", "Nisan'a", "Mayıs'a", "Haziran'a", "Temmuz'a", "Ağustos'a", "Eylül'e", "Ekim'e",
               "Kasım'a", "Aralık'a"]
 KISA_GUN = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
@@ -1237,15 +1237,15 @@ def etkilesim_html(a) -> tuple[list[str], list[str], str]:
 
 CSS = """
 :root{color-scheme:light;--page:#f9f9f7;--yuzey:#fcfcfb;--kart:#ffffff;--murekkep:#0b0b0b;--ikincil:#52514e;--soluk:#898781;
---izgara:#e1e0d9;--taban:#c3c2b7;--cizgi:rgba(11,11,11,.10);--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;
+--izgara:#e1e0d9;--taban:#c3c2b7;--cizgi:rgba(11,11,11,.10);--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;--ty:#06c167;--ys:#fa0050;--ty2:#7fdfab;--ys2:#fd80a8;
 --notr:#c3c2b7;--iyi:#006300;--iyi-z:#e5f3e5;--kotu:#d03b3b;--kotu-z:#fbe9e9;--dikkat:#8a5a00;--dikkat-z:#fdf3dc;--notr-z:#f0efec}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--page:#0d0d0d;--yuzey:#1a1a19;--kart:#161615;
 --murekkep:#f0efec;--ikincil:#c3c2b7;--soluk:#898781;--izgara:#2c2c2a;--taban:#383835;--cizgi:rgba(255,255,255,.10);--s1:#3987e5;
---s2:#d95926;--s3:#199e70;--s4:#c98500;--s5:#d55181;--notr:#4a4a47;--iyi:#0ca30c;--iyi-z:#14270f;--kotu:#e66767;--kotu-z:#2e1616;
+--s2:#d95926;--s3:#199e70;--s4:#c98500;--s5:#d55181;--ty:#06c167;--ys:#fa0050;--ty2:#0a7a45;--ys2:#a8003a;--notr:#4a4a47;--iyi:#0ca30c;--iyi-z:#14270f;--kotu:#e66767;--kotu-z:#2e1616;
 --dikkat:#fab219;--dikkat-z:#2b2410;--notr-z:#232321}}
 :root[data-theme="dark"]{color-scheme:dark;--page:#0d0d0d;--yuzey:#1a1a19;--kart:#161615;--murekkep:#f0efec;--ikincil:#c3c2b7;
 --soluk:#898781;--izgara:#2c2c2a;--taban:#383835;--cizgi:rgba(255,255,255,.10);--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s4:#c98500;
---s5:#d55181;--notr:#4a4a47;--iyi:#0ca30c;--iyi-z:#14270f;--kotu:#e66767;--kotu-z:#2e1616;--dikkat:#fab219;--dikkat-z:#2b2410;--notr-z:#232321}
+--s5:#d55181;--ty:#06c167;--ys:#fa0050;--ty2:#0a7a45;--ys2:#a8003a;--notr:#4a4a47;--iyi:#0ca30c;--iyi-z:#14270f;--kotu:#e66767;--kotu-z:#2e1616;--dikkat:#fab219;--dikkat-z:#2b2410;--notr-z:#232321}
 *{box-sizing:border-box}
 body{margin:0;background:var(--page);color:var(--murekkep);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 .sayfa{max-width:1180px;margin:0 auto;padding:24px 16px 64px}
@@ -1365,7 +1365,7 @@ var V=JSON.parse(kaynak.textContent);
 var AY=['Oca','Şub','Mar','Nis','May','Haz','Tem','Ağu','Eyl','Eki','Kas','Ara'];
 var AYU=['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık'];
 var AYY=["Ocak'a","Şubat'a","Mart'a","Nisan'a","Mayıs'a","Haziran'a","Temmuz'a","Ağustos'a","Eylül'e","Ekim'e","Kasım'a","Aralık'a"];
-var PL=[{k:'ty',ad:'Trendyol Go',r:'--s1'},{k:'ys',ad:'Yemeksepeti',r:'--s2'}];
+var PL=[{k:'ty',ad:'Trendyol Go',r:'--ty'},{k:'ys',ad:'Yemeksepeti',r:'--ys'}];
 var M=V.magazalar.map(function(x,i){x.i=i;return x}).filter(function(x){return x.d});
 if(!M.length)return;
 // ------------------------------------------------ biçim
@@ -1563,7 +1563,7 @@ return h.join('')}
 function kampanyaYuku(ps){var K=kovala(ps),E=K.map(function(b){return b.et}),h=[],pls=PL.filter(function(pl){return var_(ps,pl.k)});
 function s(f){return pls.map(function(pl){return{ad:pl.ad,r:pl.r,d:K.map(function(b){return var_(b.ps,pl.k)?f(topla(b.ps,pl.k)):NaN})}})}
 var oran_=s(function(q){return q.brut?q.kmal/q.brut*100:NaN});var T=K.map(function(b){var q=topla(b.ps,null);return q.brut?q.kmal/q.brut*100:NaN});
-var oranT=oran_.concat([{ad:'İki platform',r:'--s3',d:T}]);
+var oranT=oran_.concat([{ad:'İki platform',r:'--s1',d:T}]);
 h.push(fig('Kampanya maliyeti / brüt satış','Restoranın karşıladığı indirim ve kuponların aynı platformdaki brüt satışa oranı.',cizgi(E,oranT,function(x){return '%'+nf(x)},function(x){return '%'+nf(x,1)}),lejant(oranT)));
 h.push('<div class="ikilik">');
 h.push(fig('Kampanya maliyeti (TL)','',gruplu(E,s(function(q){return q.kmal}),function(x){return tl(x)},null,{w:380,h:220}),lejant(oran_)));
@@ -1595,7 +1595,7 @@ if(ysCpc>0)k.push(kutu('Yemeksepeti sipariş başına reklam',tl(or(ysCpc+ysJok,
 h.push('<div class="kutular alti">'+k.join('')+'</div>');
 h.push('<p class="not">Kampanya: restoranın karşıladığı indirim ve kuponlar. Reklam: restorana düşen reklam bedeli (Trendyol\'da kesilen Reklam Bedeli, '+
 'Yemeksepeti\'nde CPC + Joker, KDV dahil).</p>');
-var kat_=[{ad:'Trendyol kampanya',r:'--s1',k:'ty',f:'kamp'},{ad:'Yemeksepeti kampanya',r:'--s2',k:'ys',f:'kamp'},{ad:'Trendyol reklam',r:'--s3',k:'ty',f:'rek'},{ad:'Yemeksepeti reklam',r:'--s4',k:'ys',f:'rek'}]
+var kat_=[{ad:'Trendyol kampanya',r:'--ty',k:'ty',f:'kamp'},{ad:'Yemeksepeti kampanya',r:'--ys',k:'ys',f:'kamp'},{ad:'Trendyol reklam',r:'--ty2',k:'ty',f:'rek'},{ad:'Yemeksepeti reklam',r:'--ys2',k:'ys',f:'rek'}]
 .filter(function(x){return top(ps,x.k,x.f)>0}).map(function(x){x.d=K.map(function(b){return top(b.ps,x.k,x.f)});return x});
 h.push(fig('Kampanya ve reklam maliyeti',birim+' toplamı, TL.',yigin(E,kat_,function(x){return tl(x)}),lejant(kat_)));
 var Q=K.map(function(b){return topla(b.ps,null)});
@@ -1607,7 +1607,7 @@ h.push('<h2>Reklamların etkisi</h2>');
 if(tyHar>0){h.push('<h3>Trendyol Go</h3><div class="ikilik">');
 var hr=[{ad:'Reklam harcaması',r:'--s1',d:K.map(function(b){return ek(b.ps,'tyr','har')})},{ad:'Restoranın payı',r:'--s4',d:K.map(function(b){return ek(b.ps,'tyr','mal')})}];
 h.push(fig('Reklam harcaması ve restoranın payı','Harcamanın Trendyol\'un karşıladığı kısmı restorana faturalanmaz.',gruplu(E,hr,function(x){return tl(x)},null,{w:380,h:220}),lejant(hr)));
-var rs=[{ad:'Reklamdan gelen',r:'--s4',d:K.map(function(b){return ek(b.ps,'tyr','sat')})},{ad:'Diğer Trendyol siparişi',r:'--s1',d:K.map(function(b){return Math.max(0,top(b.ps,'ty','sip')-ek(b.ps,'tyr','sat'))})}];
+var rs=[{ad:'Reklamdan gelen',r:'--s4',d:K.map(function(b){return ek(b.ps,'tyr','sat')})},{ad:'Diğer Trendyol siparişi',r:'--ty',d:K.map(function(b){return Math.max(0,top(b.ps,'ty','sip')-ek(b.ps,'tyr','sat'))})}];
 h.push(fig('Trendyol siparişleri: reklamdan gelen ve diğer','Reklamdan satış: reklam raporunun reklama atfettiği siparişler.',yigin(E,rs,function(x){return nf(x)},{w:380,h:220}),lejant(rs)));
 h.push(fig('Reklam cirosu / harcama','Harcanan her 1 TL\'nin getirdiği reklam cirosu.',cizgi(E,[{ad:'Ciro / harcama',r:'--s4',d:K.map(function(b){var x=ek(b.ps,'tyr','har');return x?ek(b.ps,'tyr','ciro')/x:NaN})}],function(x){return nf(x)+'x'},function(x){return nf(x,1)+'x'},{w:380,h:220})));
 h.push(fig('Tıklama oranı','Tıklama / gösterim.',cizgi(E,[{ad:'Tıklama oranı',r:'--s1',d:K.map(function(b){var g=ek(b.ps,'tyr','gos');return g?ek(b.ps,'tyr','tik')/g*100:NaN})}],function(x){return '%'+nf(x,1)},function(x){return '%'+nf(x,2)},{w:380,h:220})));
@@ -1637,7 +1637,7 @@ if(ekVar(ps,'ysr','gor'))h.push(fig('Günlük görüntülenme ve menüye geçiş
 {ad:'Menü görüntüleme / gün',r:'--s2',d:K.map(function(b){var x=b.ps.filter(function(p){return p.ysr&&p.ysr.menu!=null});return x.length?ek(x,'ysr','menu')/gunSay(x):NaN})}],function(x){return nf(x)},null,{w:380,h:220}),
 lejant([{ad:'Görüntülenme / gün',r:'--s1'},{ad:'Menü görüntüleme / gün',r:'--s2'}])));
 if(ekVar(ps,'cpc','sip')){var cs=[{ad:'Reklamdan gelen',r:'--s4',d:K.map(function(b){return ekVar(b.ps,'cpc','sip')?ek(b.ps,'cpc','sip'):NaN})},
-{ad:'Diğer Yemeksepeti siparişi',r:'--s2',d:K.map(function(b){var x=b.ps.filter(function(p){return p.cpc});return x.length?Math.max(0,top(x,'ys','sip')-ek(x,'cpc','sip')):NaN})}];
+{ad:'Diğer Yemeksepeti siparişi',r:'--ys',d:K.map(function(b){var x=b.ps.filter(function(p){return p.cpc});return x.length?Math.max(0,top(x,'ys','sip')-ek(x,'cpc','sip')):NaN})}];
 h.push(fig('CPC kampanyası: reklamdan gelen sipariş','CPC kampanya raporunun bulunduğu dönemler.',yigin(E,cs,function(x){return nf(x)},{w:380,h:220}),lejant(cs)))}
 h.push('</div>');
 var sat2=[];ps.forEach(function(p){var x=p.ysr;if(!x)return;sat2.push([et(p.b,p.s),tl(x.cpc),tl(x.jok),nf(or(x.gor,p.g)),nf(or(x.menu,p.g)),yz(or(x.menu,x.gor),1),nf(x.sepet),nf(x.sip),yz(or(x.sip,x.menu),1),tl(or(x.cpc,x.sip),1)])});
@@ -1650,7 +1650,7 @@ var b0=ps[0].b,s0=ps[ps.length-1].s,kk=d.kamp.filter(function(x){return x.son>=b
 if(!kk.length){h.push('<p class="not">Seçilen aralıkta restoranın karşıladığı kampanya yok.</p>');return h.join('')}
 h.push('<p class="not">Aralıkla kesişen kampanyalar; değerler kampanyanın bütün süresine aittir. Günlük sipariş: o platformdaki bütün siparişlerin '+
 'kampanyadan önce, süresince ve sonra günlük ortalaması (7 günden kısa aralık hesaplanmadı). Aynı dönemde başka kampanya ya da reklam değiştiyse fark yalnız bu kampanyaya ait değildir.</p>');
-var pad2={ty:'Trendyol',ys:'Yemeksepeti'},renk={ty:'--s1',ys:'--s2'},ilk15=kk.filter(function(x){return x.mal>0}).slice(0,15);
+var pad2={ty:'Trendyol',ys:'Yemeksepeti'},renk={ty:'--ty',ys:'--ys'},ilk15=kk.filter(function(x){return x.mal>0}).slice(0,15);
 h.push(fig('Kampanya maliyeti (restoranın karşıladığı)','En yüksek '+ilk15.length+' kampanya; renk platformu gösterir.',yatay(ilk15.map(function(x){return{ad:x.ad,v:x.mal,r:renk[x.p],
 t:x.ad+' ('+pad2[x.p]+', '+gunMetni(x.ilk)+' – '+gunMetni(x.son)+'): '+nf(x.sip)+' sipariş, kampanyalı satış '+tl(x.sat)+', maliyet '+tl(x.mal)+' ('+yz(x.mo)+'), sipariş başı '+tl(x.sb)}}),function(x){return tl(x)}),
 lejant(PL.filter(function(pl){return ilk15.some(function(x){return x.p===pl.k})}))));
