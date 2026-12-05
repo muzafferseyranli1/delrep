@@ -116,7 +116,7 @@ def menu_indirimlerini_oku(yol: str | None) -> list[dict]:
     import os
     if not yol or not os.path.exists(yol):
         return []
-    with open(yol, encoding="utf-8") as f:
+    with open(yol, encoding="utf-8-sig") as f:  # elle düzenlenen dosyada BOM olabilir
         v = json.load(f)
     out = []
     for k in v.get("indirimler", []):
