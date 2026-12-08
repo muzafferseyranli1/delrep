@@ -8,7 +8,7 @@ from __future__ import annotations
 import html
 import json
 import math
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -1676,7 +1676,8 @@ ciz()})();
 
 
 def uret(a, g, olusturma: datetime | None = None) -> str:
-    olusturma = olusturma or datetime.now()
+    # Sunucu UTC çalışır; Türkiye 2016'dan beri sabit UTC+3 (tzdata gerektirmez).
+    olusturma = olusturma or datetime.now(timezone(timedelta(hours=3)))
     sekmeler, paneller, etk_son = etkilesim_html(a)
     genel = []
     for i, m in enumerate(a.magazalar):
